@@ -52,7 +52,6 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var result = await _productService.UpdateProductAsync(id, userId!, dto);
-            if (result.Forbid) return Forbid();
             return StatusCode(result.StatusCode, result.Body);
         }
 
@@ -61,7 +60,6 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var result = await _productService.SubmitForApprovalAsync(id, userId!);
-            if (result.Forbid) return Forbid();
             return StatusCode(result.StatusCode, result.Body);
         }
 
@@ -70,7 +68,6 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var result = await _productService.WithdrawSubmissionAsync(id, userId!);
-            if (result.Forbid) return Forbid();
             return StatusCode(result.StatusCode, result.Body);
         }
 
@@ -80,7 +77,6 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var result = await _productService.DeleteProductAsync(id, userId!);
-            if (result.Forbid) return Forbid();
             return StatusCode(result.StatusCode, result.Body);
         }
 

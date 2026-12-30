@@ -61,9 +61,9 @@ namespace ProductAuction.API.Services
 
         public async Task<ServiceResult> CreateCategoryAsync(CreateCategoryDto dto)
         {
-            var name = dto.Name;
+            var name = dto.Name?.Trim() ?? string.Empty;
 
-            if (string.IsNullOrEmpty(name))
+            if (string.IsNullOrWhiteSpace(name))
             {
                 return ServiceResult.BadRequest(new
                 {
@@ -72,7 +72,7 @@ namespace ProductAuction.API.Services
                 });
             }
 
-            bool exists = await _context.Categories.AnyAsync(c => c.Name == name);
+            bool exists = await _context.Categories.AnyAsync(c => c.Name.ToLower() == name.ToLower());
             if (exists)
             {
                 return ServiceResult.BadRequest(new

@@ -141,7 +141,17 @@ namespace ProductAuction.API.Services
             if (existingDispute) return ServiceResult.BadRequest(new { status = 400, message = "A dispute already exists for this sale." });
 
             string? evidenceUrl = null;
-            if (dto.EvidenceImage != null) evidenceUrl = await _imageUploadService.UploadImageAsync(dto.EvidenceImage);
+            if (dto.EvidenceImage != null)
+            {
+                try
+                {
+                    evidenceUrl = await _imageUploadService.UploadImageAsync(dto.EvidenceImage);
+                }
+                catch (ArgumentException ex)
+                {
+                    return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+                }
+            }
 
             var dispute = new Dispute
             {
@@ -156,7 +166,7 @@ namespace ProductAuction.API.Services
             return ServiceResult.Ok(new { status = 200, message = "Dispute submitted successfully. Awaiting admin review.", data = new { dispute.Id, dispute.SaleId, dispute.ProductId, dispute.RaisedBy, dispute.Complaint, dispute.EvidenceUrl, Status = dispute.Status.ToString(), dispute.CreatedAt } });
         }
 
-        public async Task<ServiceResult> GetDisputeByIdAsync(int id, string userId)
+        public async Task<ServiceResult> GetDisputeByIdAsync(int id, string userId, bool isAdmin, bool isSuperAdmin)
         {
             if (userId == null) return ServiceResult.Unauthorized(new { status = 401, message = "User information was not found." });
 
@@ -166,8 +176,6 @@ namespace ProductAuction.API.Services
             var sale = await _context.Sales.FirstOrDefaultAsync(s => s.Id == dispute.SaleId);
             if (sale == null) return ServiceResult.NotFound(new { status = 404, message = "Related sale not found." });
 
-            var isSuperAdmin = false;
-            var isAdmin = false;
             var isParty = sale.BuyerId == userId || sale.SellerId == userId;
             var isAssignedAdmin = isAdmin && (dispute.AssignedAdminId == null || dispute.AssignedAdminId == userId);
 
@@ -197,7 +205,7 @@ namespace ProductAuction.API.Services
             return ServiceResult.Ok(new { status = 200, message = "Dispute retrieved successfully.", data = new { id = dispute.Id, saleId = dispute.SaleId, productId = dispute.ProductId, productTitle = product?.Title, raisedBy = dispute.RaisedBy, raisedByName = GetRole(dispute.RaisedBy), raisedByRole = GetRole(dispute.RaisedBy), againstUserId, againstName = GetRole(againstUserId), againstRole = GetRole(againstUserId), complaint = dispute.Complaint, evidenceUrl = dispute.EvidenceUrl, status = dispute.Status.ToString(), adminDecision = dispute.AdminDecision, decidedBy = dispute.DecidedBy, createdAt = dispute.CreatedAt, canSendMessages, penalty = penalty == null ? null : new { totalAmount = penalty.TotalAmount, oppositePartyAmount = penalty.OppositePartyAmount, platformAmount = penalty.PlatformAmount, againstUserId = penalty.AgainstUserId } } });
         }
 
-        public async Task<ServiceResult> GetDisputeMessagesAsync(int id, string userId)
+        public async Task<ServiceResult> GetDisputeMessagesAsync(int id, string userId, bool isAdmin, bool isSuperAdmin)
         {
             if (userId == null) return ServiceResult.Unauthorized(new { status = 401, message = "User information was not found." });
 
@@ -208,8 +216,8 @@ namespace ProductAuction.API.Services
             if (sale == null) return ServiceResult.NotFound(new { status = 404, message = "Related sale not found." });
 
             var isParty = sale.BuyerId == userId || sale.SellerId == userId;
-            var isAssignedAdmin = false;
-            if (!isParty && !isAssignedAdmin)
+            var isAssignedAdmin = isAdmin && (dispute.AssignedAdminId == null || dispute.AssignedAdminId == userId);
+            if (!isParty && !isSuperAdmin && !isAssignedAdmin)
                 return new ServiceResult { StatusCode = 403, Body = new { status = 403, message = "Access denied." } };
 
             var messages = await _context.DisputeMessages.Where(m => m.DisputeId == id).OrderBy(m => m.CreatedAt).ToListAsync();
@@ -219,7 +227,7 @@ namespace ProductAuction.API.Services
             return ServiceResult.Ok(new { status = 200, message = "Messages retrieved successfully.", data });
         }
 
-        public async Task<ServiceResult> SendDisputeMessageAsync(int id, string userId, CreateDisputeMessageDto dto)
+        public async Task<ServiceResult> SendDisputeMessageAsync(int id, string userId, bool isAdmin, bool isSuperAdmin, CreateDisputeMessageDto dto)
         {
             if (userId == null) return ServiceResult.Unauthorized(new { status = 401, message = "User information was not found." });
 
@@ -232,8 +240,6 @@ namespace ProductAuction.API.Services
             if (sale == null) return ServiceResult.NotFound(new { status = 404, message = "Related sale not found." });
 
             var isParty = sale.BuyerId == userId || sale.SellerId == userId;
-            var isAdmin = false;
-            var isSuperAdmin = false;
             var isBuyer = sale.BuyerId == userId;
             var isSeller = sale.SellerId == userId;
 
@@ -250,7 +256,17 @@ namespace ProductAuction.API.Services
             }
 
             string? attachmentUrl = null;
-            if (dto.Attachment != null) attachmentUrl = await _imageUploadService.UploadImageAsync(dto.Attachment);
+            if (dto.Attachment != null)
+            {
+                try
+                {
+                    attachmentUrl = await _imageUploadService.UploadImageAsync(dto.Attachment);
+                }
+                catch (ArgumentException ex)
+                {
+                    return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+                }
+            }
 
             string senderRole = isSuperAdmin ? "Super Admin" : isAdmin ? "Admin" : isSeller ? "Seller" : "Buyer";
             var message = new DisputeMessage { DisputeId = dispute.Id, SenderId = userId, SenderRole = senderRole, Body = (dto.Body ?? string.Empty).Trim(), AttachmentUrl = attachmentUrl, CreatedAt = DateTime.UtcNow };

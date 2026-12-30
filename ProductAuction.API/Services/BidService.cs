@@ -92,7 +92,15 @@ namespace ProductAuction.API.Services
             auction.CurrentHighestBidderId = userId;
             auction.BidCount++;
 
-            await _context.SaveChangesAsync();
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                _logger.LogWarning(ex, "Concurrency conflict while placing bid on auction {AuctionId}.", auction.Id);
+                return ServiceResult.Conflict(new { status = 409, message = "Another bid or buyout was placed at the same time. Please refresh and try again." });
+            }
 
             return ServiceResult.Ok(new { status = 200, message = "Bid placed successfully.", data = new { bid.Id, bid.AuctionId, bid.Amount, bid.PlacedAt, auction.CurrentHighestBid, auction.BidCount } });
         }
@@ -106,7 +114,7 @@ namespace ProductAuction.API.Services
             var bids = await _context.Bids.Where(b => b.AuctionId == auctionId).OrderByDescending(b => b.PlacedAt).AsNoTracking().Select(b => new BidHistoryDto
             {
                 BidderId = b.BidderId,
-                BidderName = _context.UserProfiles.Where(p => p.UserId == b.BidderId).Select(p => p.FullName).AsNoTracking().FirstOrDefault() ?? "Unknown User",
+                BidderName = _context.UserProfiles.AsNoTracking().Where(p => p.UserId == b.BidderId).Select(p => p.FullName).FirstOrDefault() ?? "Unknown User",
                 Amount = b.Amount,
                 PlacedAt = b.PlacedAt
             }).ToListAsync();
@@ -124,8 +132,8 @@ namespace ProductAuction.API.Services
             {
                 bidId = b.Id,
                 bidderId = b.BidderId,
-                bidderEmail = _context.Users.Where(u => u.Id == b.BidderId).Select(u => u.Email).AsNoTracking().FirstOrDefault() ?? "",
-                bidderName = _context.UserProfiles.Where(p => p.UserId == b.BidderId).Select(p => p.FullName).AsNoTracking().FirstOrDefault() ?? "Unknown User",
+                bidderEmail = _context.Users.AsNoTracking().Where(u => u.Id == b.BidderId).Select(u => u.Email).FirstOrDefault() ?? "",
+                bidderName = _context.UserProfiles.AsNoTracking().Where(p => p.UserId == b.BidderId).Select(p => p.FullName).FirstOrDefault() ?? "Unknown User",
                 amount = b.Amount,
                 isBuyout = b.IsBuyout,
                 placedAt = b.PlacedAt,
@@ -233,8 +241,16 @@ namespace ProductAuction.API.Services
                 buyerReservation.Status = ReservationStatus.Released;
             }
 
-            await _context.SaveChangesAsync();
-            await transaction.CommitAsync();
+            try
+            {
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                _logger.LogWarning(ex, "Concurrency conflict during buyout on auction {AuctionId}.", auction.Id);
+                return ServiceResult.Conflict(new { status = 409, message = "Another bid or buyout was placed at the same time. Please refresh and try again." });
+            }
 
             return ServiceResult.Ok(new { status = 200, message = "Buyout successful. Please complete payment within 3 days.", data = new { auction.Id, product.BuyoutPrice, WinnerId = userId, SaleStatus = sale.Status.ToString(), sale.PaymentDeadline } });
         }

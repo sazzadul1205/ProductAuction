@@ -46,10 +46,10 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpPut("user/{id}/reset-password")]
-        [Authorize]
         public async Task<IActionResult> ResetUserPassword(string id, [FromBody] AdminResetPasswordDto dto)
         {
-            var result = await _adminService.ResetUserPasswordAsync(id, dto);
+            var isSuperAdmin = User.IsInRole("Super Admin");
+            var result = await _adminService.ResetUserPasswordAsync(id, dto, isSuperAdmin);
             return StatusCode(result.StatusCode, result.Body);
         }
 

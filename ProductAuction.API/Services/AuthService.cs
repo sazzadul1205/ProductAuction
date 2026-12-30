@@ -185,10 +185,17 @@ namespace ProductAuction.API.Services
             profile.City = dto.City;
             profile.NationalIdNumber = dto.NationalIdNumber;
 
-            if (dto.NationalIdFrontImage != null)
-                profile.NationalIdFrontImageUrl = await _imageUploadService.UploadImageAsync(dto.NationalIdFrontImage);
-            if (dto.NationalIdBackImage != null)
-                profile.NationalIdBackImageUrl = await _imageUploadService.UploadImageAsync(dto.NationalIdBackImage);
+            try
+            {
+                if (dto.NationalIdFrontImage != null)
+                    profile.NationalIdFrontImageUrl = await _imageUploadService.UploadImageAsync(dto.NationalIdFrontImage);
+                if (dto.NationalIdBackImage != null)
+                    profile.NationalIdBackImageUrl = await _imageUploadService.UploadImageAsync(dto.NationalIdBackImage);
+            }
+            catch (ArgumentException ex)
+            {
+                return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+            }
 
             profile.UpdatedAt = DateTime.UtcNow;
 
@@ -226,7 +233,7 @@ namespace ProductAuction.API.Services
         public async Task<ServiceResult> RefreshAsync(RefreshTokenDto dto)
         {
             var refreshToken = await _context.RefreshTokens.FirstOrDefaultAsync(rt => rt.Token == dto.RefreshToken);
-            if (refreshToken == null || !refreshToken.IsActive)
+            if (refreshToken == null || !refreshToken.IsActive || refreshToken.IsRevoked || refreshToken.IsExpired || refreshToken.ExpiresAt <= DateTime.UtcNow)
                 return ServiceResult.Unauthorized(new { status = 401, message = "Invalid or expired refresh token." });
 
             var user = await _userManager.FindByIdAsync(refreshToken.UserId);
@@ -234,6 +241,7 @@ namespace ProductAuction.API.Services
                 return ServiceResult.Unauthorized(new { status = 401, message = "User not found." });
 
             refreshToken.IsRevoked = true;
+            refreshToken.IsActive = false;
             var roles = await _userManager.GetRolesAsync(user);
             var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };
             foreach (var role in roles) claims.Add(new Claim(ClaimTypes.Role, role));

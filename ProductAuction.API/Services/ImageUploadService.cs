@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting;
 
 namespace ProductAuction.API.Services
 {
@@ -35,6 +35,7 @@ namespace ProductAuction.API.Services
             var webRoot = _environment.WebRootPath;
 
             var uploadFolder = Path.Combine(webRoot, "uploads");
+            Directory.CreateDirectory(uploadFolder);
 
             var fileName = $"{Guid.NewGuid()}{extension}";
             var filePath = Path.Combine(uploadFolder, fileName);

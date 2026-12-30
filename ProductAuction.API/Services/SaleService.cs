@@ -211,7 +211,15 @@ namespace ProductAuction.API.Services
             else if (delivery.Status != DeliveryStatus.AwaitingDispatch)
                 return ServiceResult.BadRequest(new { status = 400, message = "The delivery record is missing or dispatch has already been recorded." });
 
-            var trackingImageUrl = await _imageUploadService.UploadImageAsync(dto.TrackingEvidenceImage);
+            string trackingImageUrl;
+            try
+            {
+                trackingImageUrl = await _imageUploadService.UploadImageAsync(dto.TrackingEvidenceImage);
+            }
+            catch (ArgumentException ex)
+            {
+                return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+            }
 
             delivery.Status = DeliveryStatus.Dispatched;
             delivery.DispatchDeadline = dispatchDeadline;
@@ -291,7 +299,15 @@ namespace ProductAuction.API.Services
             var platformWallet = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == platformUser.Id);
             if (platformWallet == null) return ServiceResult.BadRequest(new { status = 400, message = "The platform wallet was not found." });
 
-            var receiptImageUrl = await _imageUploadService.UploadImageAsync(dto.ReceiptProofImage);
+            string receiptImageUrl;
+            try
+            {
+                receiptImageUrl = await _imageUploadService.UploadImageAsync(dto.ReceiptProofImage);
+            }
+            catch (ArgumentException ex)
+            {
+                return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+            }
             var now = DateTime.UtcNow;
 
             sellerWallet.Balance += sellerProceeds;

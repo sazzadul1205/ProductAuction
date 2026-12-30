@@ -39,7 +39,9 @@ namespace ProductAuction.API.Controllers
         public async Task<IActionResult> GetDisputeById(int id)
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _disputeService.GetDisputeByIdAsync(id, userId!);
+            var isSuperAdmin = User.IsInRole("Super Admin");
+            var isAdmin = isSuperAdmin || User.IsInRole("Admin");
+            var result = await _disputeService.GetDisputeByIdAsync(id, userId!, isAdmin, isSuperAdmin);
             return StatusCode(result.StatusCode, result.Body);
         }
 
@@ -47,7 +49,9 @@ namespace ProductAuction.API.Controllers
         public async Task<IActionResult> GetDisputeMessages(int id)
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _disputeService.GetDisputeMessagesAsync(id, userId!);
+            var isSuperAdmin = User.IsInRole("Super Admin");
+            var isAdmin = isSuperAdmin || User.IsInRole("Admin");
+            var result = await _disputeService.GetDisputeMessagesAsync(id, userId!, isAdmin, isSuperAdmin);
             return StatusCode(result.StatusCode, result.Body);
         }
 
@@ -55,8 +59,9 @@ namespace ProductAuction.API.Controllers
         public async Task<IActionResult> SendDisputeMessage(int id, [FromForm] CreateDisputeMessageDto dto)
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _disputeService.SendDisputeMessageAsync(id, userId!, dto);
-            if (result.Forbid) return Forbid();
+            var isSuperAdmin = User.IsInRole("Super Admin");
+            var isAdmin = isSuperAdmin || User.IsInRole("Admin");
+            var result = await _disputeService.SendDisputeMessageAsync(id, userId!, isAdmin, isSuperAdmin, dto);
             return StatusCode(result.StatusCode, result.Body);
         }
 

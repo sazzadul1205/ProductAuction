@@ -90,6 +90,22 @@ namespace ProductAuction.API.Services
             var categoryExists = await _context.Categories.AnyAsync(c => c.Id == dto.CategoryId);
             if (!categoryExists) return ServiceResult.BadRequest(new { status = 400, message = "Selected category does not exist." });
 
+            var uploadedUrls = new List<string>();
+            try
+            {
+                for (int i = 0; i < dto.Images.Count; i++)
+                {
+                    var imageUrl = await _imageUploadService.UploadImageAsync(dto.Images[i]);
+                    uploadedUrls.Add(imageUrl);
+                }
+            }
+            catch (ArgumentException ex)
+            {
+                foreach (var url in uploadedUrls)
+                    await _imageUploadService.DeleteImageAsync(url);
+                return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+            }
+
             var product = new Product
             {
                 SellerId = userId, CategoryId = dto.CategoryId, Title = dto.Title, ShortSummary = dto.ShortSummary ?? string.Empty, Description = dto.Description, Brand = dto.Brand, ModelNumber = dto.ModelNumber, Condition = dto.Condition, PurchaseDate = dto.PurchaseDate, UsageHistory = dto.UsageHistory ?? string.Empty, ReasonForSelling = dto.ReasonForSelling ?? string.Empty, KnownIssues = dto.KnownIssues ?? string.Empty, StartingPrice = dto.StartingPrice, BuyoutPrice = dto.BuyoutPrice, ApprovalStatus = ProductApprovalStatus.Draft, CreatedAt = DateTime.UtcNow
@@ -97,15 +113,11 @@ namespace ProductAuction.API.Services
             _context.Products.Add(product);
             await _context.SaveChangesAsync();
 
-            if (dto.Images != null && dto.Images.Count > 0)
+            for (int i = 0; i < uploadedUrls.Count; i++)
             {
-                for (int i = 0; i < dto.Images.Count; i++)
-                {
-                    var imageUrl = await _imageUploadService.UploadImageAsync(dto.Images[i]);
-                    _context.ProductImages.Add(new ProductImage { ProductId = product.Id, ImageUrl = imageUrl, IsMain = dto.MainImageIndex == i });
-                }
-                await _context.SaveChangesAsync();
+                _context.ProductImages.Add(new ProductImage { ProductId = product.Id, ImageUrl = uploadedUrls[i], IsMain = dto.MainImageIndex == i });
             }
+            await _context.SaveChangesAsync();
 
             return ServiceResult.Ok(new { status = 200, message = "Draft product created successfully." });
         }
@@ -159,12 +171,23 @@ namespace ProductAuction.API.Services
 
             if (dto.NewImages != null && dto.NewImages.Count > 0)
             {
-                foreach (var file in dto.NewImages)
+                var uploadedUrls = new List<string>();
+                try
                 {
-                    var imageUrl = await _imageUploadService.UploadImageAsync(file);
-                    var newImage = new ProductImage { ProductId = product.Id, ImageUrl = imageUrl, IsMain = false };
-                    _context.ProductImages.Add(newImage);
-                    images.Add(newImage);
+                    foreach (var file in dto.NewImages)
+                    {
+                        var imageUrl = await _imageUploadService.UploadImageAsync(file);
+                        uploadedUrls.Add(imageUrl);
+                        var newImage = new ProductImage { ProductId = product.Id, ImageUrl = imageUrl, IsMain = false };
+                        _context.ProductImages.Add(newImage);
+                        images.Add(newImage);
+                    }
+                }
+                catch (ArgumentException ex)
+                {
+                    foreach (var url in uploadedUrls)
+                        await _imageUploadService.DeleteImageAsync(url);
+                    return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
                 }
             }
 

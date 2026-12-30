@@ -47,7 +47,15 @@ namespace ProductAuction.API.Services
             if (wallet == null)
                 return ServiceResult.NotFound(new { status = 404, message = "Wallet not found." });
 
-            var receiptImageUrl = await _imageUploadService.UploadImageAsync(dto.ReceiptImage);
+            string receiptImageUrl;
+            try
+            {
+                receiptImageUrl = await _imageUploadService.UploadImageAsync(dto.ReceiptImage);
+            }
+            catch (ArgumentException ex)
+            {
+                return ServiceResult.BadRequest(new { status = 400, message = ex.Message });
+            }
 
             var depositRequest = new DepositRequest
             {

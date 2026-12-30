@@ -10,7 +10,7 @@ namespace ProductAuction.API.Services.Interfaces
         Task<ServiceResult> GetDashboardAsync();
         Task<ServiceResult> CreateAdminAsync(CreateAdminDto dto, string userId, bool isSuperAdmin);
         Task<ServiceResult> EditUserAsync(string id, AdminEditUserDto dto, string userId, bool isSuperAdmin);
-        Task<ServiceResult> ResetUserPasswordAsync(string id, AdminResetPasswordDto dto);
+        Task<ServiceResult> ResetUserPasswordAsync(string id, AdminResetPasswordDto dto, bool isSuperAdmin);
         Task<ServiceResult> GetAllUsersAsync(PaginationQueryDto query);
         Task<ServiceResult> SetUserLockAsync(string id, AdminUserLockDto request);
         Task<ServiceResult> GetAllAuctionsForAdminAsync(PaginationQueryDto query);

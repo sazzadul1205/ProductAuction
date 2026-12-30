@@ -287,7 +287,7 @@ namespace ProductAuction.API.Services
             });
         }
 
-        public async Task<ServiceResult> ResetUserPasswordAsync(string id, AdminResetPasswordDto dto)
+        public async Task<ServiceResult> ResetUserPasswordAsync(string id, AdminResetPasswordDto dto, bool isSuperAdmin)
         {
             var user = await _userManager.FindByIdAsync(id);
             if (user == null)
@@ -315,6 +315,19 @@ namespace ProductAuction.API.Services
                     status = 400,
                     message = "Passwords for Buyer/Seller accounts cannot be reset here."
                 });
+            }
+
+            if ((targetRoles.Contains("Admin") || targetRoles.Contains("Super Admin")) && !isSuperAdmin)
+            {
+                return new ServiceResult
+                {
+                    StatusCode = 403,
+                    Body = new
+                    {
+                        status = 403,
+                        message = "Only Super Admin can reset passwords for Admin or Super Admin accounts."
+                    }
+                };
             }
 
             var token = await _userManager.GeneratePasswordResetTokenAsync(user);
