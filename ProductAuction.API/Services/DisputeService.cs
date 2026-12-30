@@ -424,22 +424,25 @@ namespace ProductAuction.API.Services
                 _context.Penalties.Add(new Penalty { DisputeId = dispute.Id, AgainstUserId = sale.SellerId, ProductValue = productValue, TotalAmount = totalPenalty, OppositePartyAmount = oppositePartyAmount, PlatformAmount = platformAmount, Status = PenaltyStatus.Applied });
             }
 
-            var sellerWalletForRelease = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == sale.SellerId);
-            if (sellerWalletForRelease != null)
+            if (!(dto.FaultType == "Seller" && dto.ApplyPenalty))
             {
-                var sellerDepositToRelease = await _context.WalletReservations.FirstOrDefaultAsync(r => r.WalletId == sellerWalletForRelease.Id && r.ProductId == sale.ProductId && r.Type == ReservationType.SellerDeposit && r.Status == ReservationStatus.Reserved);
-                if (sellerDepositToRelease != null)
+                var sellerWalletForRelease = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == sale.SellerId);
+                if (sellerWalletForRelease != null)
                 {
-                    sellerWalletForRelease.ReservedBalance -= sellerDepositToRelease.Amount;
-                    sellerDepositToRelease.Status = ReservationStatus.Released;
+                    var sellerDepositToRelease = await _context.WalletReservations.FirstOrDefaultAsync(r => r.WalletId == sellerWalletForRelease.Id && r.ProductId == sale.ProductId && r.Type == ReservationType.SellerDeposit && r.Status == ReservationStatus.Reserved);
+                    if (sellerDepositToRelease != null && sellerDepositToRelease.Status == ReservationStatus.Reserved)
+                    {
+                        sellerWalletForRelease.ReservedBalance -= sellerDepositToRelease.Amount;
+                        sellerDepositToRelease.Status = ReservationStatus.Released;
+                    }
                 }
             }
 
-            var buyerWalletForRelease = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == sale.BuyerId);
-            if (buyerWalletForRelease != null)
+            Wallet? buyerWalletForRelease = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == sale.BuyerId);
+            if (!(dto.FaultType == "Buyer" && dto.ApplyPenalty) && buyerWalletForRelease != null)
             {
                 var buyerDepositToRelease = await _context.WalletReservations.FirstOrDefaultAsync(r => r.WalletId == buyerWalletForRelease.Id && r.AuctionId == sale.AuctionId && r.Type == ReservationType.BuyerFunds && r.Status == ReservationStatus.Reserved);
-                if (buyerDepositToRelease != null)
+                if (buyerDepositToRelease != null && buyerDepositToRelease.Status == ReservationStatus.Reserved)
                 {
                     buyerWalletForRelease.ReservedBalance -= buyerDepositToRelease.Amount;
                     buyerDepositToRelease.Status = ReservationStatus.Released;

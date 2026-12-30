@@ -979,7 +979,7 @@ namespace ProductAuction.API.Services
                     .Select(w => w.Id)
                     .ToListAsync();
                 var matchingProductIds = await _context.Products
-                    .Where(p => p.Title.Contains(term))
+                    .Where(p => p.Title.ToLower().Contains(term))
                     .AsNoTracking()
                     .Select(p => p.Id)
                     .ToListAsync();
