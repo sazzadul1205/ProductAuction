@@ -8,6 +8,7 @@ using ProductAuction.API.Data;
 using ProductAuction.API.Services;
 using ProductAuction.API.Services.Background;
 using ProductAuction.API.Services.Interfaces;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -46,6 +47,16 @@ builder.Services
 // Rate limiting: 5 login attempts 
 builder.Services.AddRateLimiter(options =>
 {
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, token) =>
+    {
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsJsonAsync(new
+        {
+            status = 429,
+            message = "Too many login attempts. Please wait a minute and try again."
+        }, token);
+    };
     options.AddFixedWindowLimiter("login", limiterOptions =>
     {
         limiterOptions.Window = TimeSpan.FromMinutes(1);
@@ -77,6 +88,16 @@ builder.Services.AddAuthentication(options =>
         ValidAudience = jwtAudience,
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey))
     };
+});
+
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("StaffAccess", policy =>
+        policy.RequireAuthenticatedUser().RequireAssertion(context =>
+            context.User.Claims.Any(c =>
+                c.Type == ClaimTypes.Role &&
+                c.Value != "Buyer" &&
+                c.Value != "Seller")));
 });
 
 builder.Services.AddOpenApi();
@@ -144,12 +165,12 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
+app.UseCors("AllowAll");
+
 app.UseHttpsRedirection();
 
 // To Server Static Files Like images
 app.UseStaticFiles();
-
-app.UseCors("AllowAll");
 
 app.UseRateLimiter();
 

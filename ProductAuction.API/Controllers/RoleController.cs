@@ -7,7 +7,7 @@ namespace ProductAuction.API.Controllers;
 
 [Route("api/admin/roles")]
 [ApiController]
-[Authorize(Roles = "Admin,Super Admin")]
+[Authorize(Policy = "StaffAccess")]
 public class RoleController : ControllerBase
 {
     private readonly IRoleService _roleService;

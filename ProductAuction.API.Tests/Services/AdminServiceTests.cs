@@ -290,8 +290,10 @@ public class AdminServiceTests
         Assert.Equal(200, ok.StatusCode);
         var data = JsonBody.ToElement(ok.Body).GetProperty("data");
         Assert.Equal(500m, data.GetProperty("wallet").GetProperty("Balance").GetDecimal());
-        Assert.Equal(1100m, data.GetProperty("sellerBalances").GetProperty("total").GetDecimal());
-        Assert.Equal(2200m, data.GetProperty("buyerBalances").GetProperty("total").GetDecimal());
+        Assert.Equal(900m, data.GetProperty("sellerBalances").GetProperty("balance").GetDecimal());
+        Assert.Equal(1000m, data.GetProperty("sellerBalances").GetProperty("total").GetDecimal());
+        Assert.Equal(1800m, data.GetProperty("buyerBalances").GetProperty("balance").GetDecimal());
+        Assert.Equal(2000m, data.GetProperty("buyerBalances").GetProperty("total").GetDecimal());
         Assert.Equal(1, data.GetProperty("transactions").GetProperty("items").GetArrayLength());
     }
 

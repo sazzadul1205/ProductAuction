@@ -1,4 +1,4 @@
-﻿namespace ProductAuction.API.DTOs.Product
+namespace ProductAuction.API.DTOs.Product
 {
     public class ProductListResponseDto
     {
@@ -36,5 +36,6 @@
         public int? AuctionBidCount { get; set; }
         public decimal? AuctionCurrentHighestBid { get; set; }
         public string? AuctionCancellationReason { get; set; }
+        public bool CanResetForReAuction { get; set; }
     }
 }

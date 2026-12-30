@@ -43,7 +43,7 @@ namespace ProductAuction.API.Services
             }
 
             if (!string.IsNullOrWhiteSpace(deliveryStatus) && deliveryStatus != "All" && Enum.TryParse<DeliveryStatus>(deliveryStatus, ignoreCase: true, out var parsedDelivery))
-                salesQuery = salesQuery.Where(s => _context.DeliveryRecords.Where(d => d.SaleId == s.Id).Select(d => d.Status).FirstOrDefault() == parsedDelivery);
+                salesQuery = salesQuery.Where(s => _context.DeliveryRecords.Any(d => d.SaleId == s.Id && d.Status == parsedDelivery));
 
             if (!string.IsNullOrWhiteSpace(search))
             {
@@ -69,7 +69,7 @@ namespace ProductAuction.API.Services
                 BuyerName = _context.UserProfiles.Where(p => p.UserId == s.BuyerId).Select(p => p.FullName).FirstOrDefault() ?? "Unknown Buyer",
                 SellerName = _context.UserProfiles.Where(p => p.UserId == s.SellerId).Select(p => p.FullName).FirstOrDefault() ?? "Unknown Seller",
                 FinalAmount = s.FinalAmount, CommissionAmount = s.CommissionAmount, SellerProceeds = s.SellerProceeds, Status = s.Status.ToString(),
-                DeliveryStatus = _context.DeliveryRecords.Where(d => d.SaleId == s.Id).Select(d => d.Status.ToString()).FirstOrDefault() ?? "AwaitingDispatch",
+                DeliveryStatus = _context.DeliveryRecords.Where(d => d.SaleId == s.Id).Select(d => d.Status.ToString()).FirstOrDefault(),
                 PaymentDeadline = s.PaymentDeadline, CreatedAt = s.CreatedAt,
                 MainImageUrl = _context.ProductImages.Where(i => i.ProductId == s.ProductId && i.IsMain).Select(i => i.ImageUrl).FirstOrDefault()
             }).ToListAsync();
@@ -119,6 +119,8 @@ namespace ProductAuction.API.Services
                 s.BuyerId, s.SellerId, s.FinalAmount, s.CommissionAmount, s.SellerProceeds, Status = s.Status.ToString(), s.PaymentDeadline, s.CreatedAt,
                 MainImageUrl = _context.ProductImages.Where(i => i.ProductId == s.ProductId && i.IsMain).Select(i => i.ImageUrl).FirstOrDefault() ?? "",
                 DispatchedAt = _context.DeliveryRecords.Where(d => d.SaleId == s.Id).Select(d => d.DispatchedAt).FirstOrDefault(),
+                DeliveryStatus = _context.DeliveryRecords.Where(d => d.SaleId == s.Id).Select(d => d.Status.ToString()).FirstOrDefault(),
+                DispatchDeadline = _context.DeliveryRecords.Where(d => d.SaleId == s.Id).Select(d => (DateTime?)d.DispatchDeadline).FirstOrDefault(),
                 Dispute = _context.Disputes.Where(d => d.SaleId == s.Id).Select(d => new
                 {
                     d.Id, d.Complaint, d.EvidenceUrl, Status = d.Status.ToString(), d.AdminDecision, d.RaisedBy, d.CreatedAt,
@@ -256,6 +258,18 @@ namespace ProductAuction.API.Services
 
             delivery.Status = DeliveryStatus.NonDeliveryReported;
             sale.Status = SaleStatus.Disputed;
+            if (!await _context.Disputes.AnyAsync(d => d.SaleId == sale.Id))
+            {
+                _context.Disputes.Add(new Dispute
+                {
+                    SaleId = sale.Id,
+                    ProductId = sale.ProductId,
+                    RaisedBy = userId,
+                    Complaint = "Seller reported buyer non-delivery after the 10-day pickup window.",
+                    Status = DisputeStatus.Open,
+                    CreatedAt = now
+                });
+            }
             await _context.SaveChangesAsync();
 
             return ServiceResult.Ok(new { status = 200, message = "Non-delivery reported. Awaiting admin review.", data = new { SaleId = sale.Id, SaleStatus = sale.Status.ToString(), DeliveryStatus = delivery.Status.ToString(), delivery.DispatchedAt, PickupDeadline = pickupDeadline } });

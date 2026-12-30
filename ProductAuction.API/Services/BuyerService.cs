@@ -32,7 +32,11 @@ namespace ProductAuction.API.Services
                 .ToListAsync();
 
             var activeBids = bids.Count(b => b.Auction.Status == AuctionStatus.Active);
-            var leadingBids = bids.Count(b => b.Auction.Status == AuctionStatus.Active && b.Auction.CurrentHighestBidderId == userId);
+            var leadingBids = bids
+                .Where(b => b.Auction.Status == AuctionStatus.Active && b.Auction.CurrentHighestBidderId == userId)
+                .Select(b => b.AuctionId)
+                .Distinct()
+                .Count();
 
             var sales = await _context.Sales
                 .Where(s => s.BuyerId == userId)
@@ -41,7 +45,7 @@ namespace ProductAuction.API.Services
 
             var wonCount = sales.Count;
             var awaitingPayment = sales.Count(s => s.Status == SaleStatus.AwaitingPayment || s.Status == SaleStatus.PaymentOverdue);
-            var totalSpent = sales.Where(s => s.Status == SaleStatus.Completed || s.Status == SaleStatus.Paid).Sum(s => s.FinalAmount);
+            var totalSpent = sales.Where(s => s.Status == SaleStatus.Completed || s.Status == SaleStatus.Paid || s.Status == SaleStatus.Dispatched).Sum(s => s.FinalAmount);
 
             var wallet = await _context.Wallets.AsNoTracking().FirstOrDefaultAsync(w => w.UserId == userId);
             var availableBalance = wallet != null ? (wallet.Balance - wallet.ReservedBalance) : 0;
@@ -91,7 +95,7 @@ namespace ProductAuction.API.Services
 
             var totalBidsCount = await _context.Bids.AsNoTracking().CountAsync(b => b.BidderId == buyerId);
             var activeBidsCount = await _context.Bids.AsNoTracking().CountAsync(b => b.BidderId == buyerId && b.Auction.Status == AuctionStatus.Active);
-            var highestBidsCount = await _context.Bids.AsNoTracking().CountAsync(b => b.BidderId == buyerId && b.Auction.CurrentHighestBidderId == buyerId && b.Auction.CurrentHighestBid == b.Amount);
+            var highestBidsCount = await _context.Bids.AsNoTracking().CountAsync(b => b.BidderId == buyerId && b.Auction.Status == AuctionStatus.Active && b.Auction.CurrentHighestBidderId == buyerId && b.Auction.CurrentHighestBid == b.Amount);
 
             var bids = await bidsQuery
                 .Skip((page - 1) * pageSize)
@@ -108,7 +112,7 @@ namespace ProductAuction.API.Services
                     placedAt = b.PlacedAt,
                     auctionStatus = b.Auction.Status.ToString(),
                     auctionEndTime = b.Auction.EndTime,
-                    isHighest = b.Auction.CurrentHighestBidderId == buyerId && b.Auction.CurrentHighestBid == b.Amount
+                    isHighest = b.Auction.Status == AuctionStatus.Active && b.Auction.CurrentHighestBidderId == buyerId && b.Auction.CurrentHighestBid == b.Amount
                 })
                 .ToListAsync();
 
@@ -137,7 +141,7 @@ namespace ProductAuction.API.Services
             var salesForBuyer = await _context.Sales.Where(s => s.BuyerId == buyerId && allWonAuctionIds.Contains(s.AuctionId)).AsNoTracking().ToListAsync();
             var totalWon = allWonAuctionIds.Count;
             var pendingPaymentCount = salesForBuyer.Count(s => s.Status == SaleStatus.AwaitingPayment || s.Status == SaleStatus.PaymentOverdue);
-            var totalSpent = salesForBuyer.Where(s => s.Status == SaleStatus.Paid || s.Status == SaleStatus.Completed).Sum(s => s.FinalAmount);
+            var totalSpent = salesForBuyer.Where(s => s.Status == SaleStatus.Paid || s.Status == SaleStatus.Dispatched || s.Status == SaleStatus.Completed).Sum(s => s.FinalAmount);
 
             var auctionsQuery = _context.Auctions.Where(a => a.WinnerId == buyerId).AsNoTracking();
 
@@ -165,12 +169,12 @@ namespace ProductAuction.API.Services
                 }
                 else if (filter == "Disputed")
                 {
-                    var ids = salesForBuyer.Where(s => disputedSaleIds.Contains(s.Id)).Select(s => s.AuctionId).ToList();
+                    var ids = salesForBuyer.Where(s => s.Status == SaleStatus.Disputed || disputedSaleIds.Contains(s.Id)).Select(s => s.AuctionId).ToList();
                     auctionsQuery = auctionsQuery.Where(a => ids.Contains(a.Id));
                 }
-                else if (filter == "In Transit")
+                else if (filter == "Dispatched" || filter == "In Transit")
                 {
-                    var ids = salesForBuyer.Where(s => deliverySaleIds.Contains(s.Id) && s.Status != SaleStatus.Completed).Select(s => s.AuctionId).ToList();
+                    var ids = salesForBuyer.Where(s => s.Status == SaleStatus.Dispatched).Select(s => s.AuctionId).ToList();
                     auctionsQuery = auctionsQuery.Where(a => ids.Contains(a.Id));
                 }
             }

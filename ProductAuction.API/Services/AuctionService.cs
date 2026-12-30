@@ -46,7 +46,10 @@ namespace ProductAuction.API.Services
             if (!string.IsNullOrWhiteSpace(search))
             {
                 var term = search.Trim();
-                auctionsQuery = auctionsQuery.Where(a => a.Product.Title.Contains(term));
+                auctionsQuery = auctionsQuery.Where(a =>
+                    a.Product.Title.Contains(term) ||
+                    (a.Product.Brand != null && a.Product.Brand.Contains(term)) ||
+                    a.Product.Category.Name.Contains(term));
             }
 
             if (query.CategoryId.HasValue)
@@ -56,7 +59,7 @@ namespace ProductAuction.API.Services
 
             var totalCount = await auctionsQuery.CountAsync();
 
-            var isDefaultHomeRequest = string.IsNullOrWhiteSpace(filter) && string.IsNullOrWhiteSpace(search) && !query.CategoryId.HasValue && page == 1;
+            var isDefaultHomeRequest = string.IsNullOrWhiteSpace(filter) && string.IsNullOrWhiteSpace(search) && !query.CategoryId.HasValue;
             var bannerFallback = isDefaultHomeRequest && totalCount == 0;
 
             if (bannerFallback)
@@ -97,9 +100,17 @@ namespace ProductAuction.API.Services
                 CategoryId = a.Product.CategoryId, CategoryName = a.Product.Category.Name
             }).FirstOrDefaultAsync();
 
-            var bannerId = banner?.Id;
+            var hasFilters = !string.IsNullOrWhiteSpace(search) || categoryId.HasValue;
+            var bannerId = hasFilters ? null : banner?.Id;
             var baseQuery = allQuery;
-            if (!string.IsNullOrWhiteSpace(search)) { var term = search.Trim(); baseQuery = baseQuery.Where(a => a.Product.Title.Contains(term)); }
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                baseQuery = baseQuery.Where(a =>
+                    a.Product.Title.Contains(term) ||
+                    (a.Product.Brand != null && a.Product.Brand.Contains(term)) ||
+                    a.Product.Category.Name.Contains(term));
+            }
             if (categoryId.HasValue) baseQuery = baseQuery.Where(a => a.Product.CategoryId == categoryId.Value);
 
             var active = await baseQuery.Where(a => a.Status == AuctionStatus.Active && (!a.EndTime.HasValue || a.EndTime > now) && a.Id != bannerId).OrderBy(a => a.EndTime).Take(8).AsNoTracking().Select(a => new AuctionListDto

@@ -1,4 +1,4 @@
-﻿
+
 using System.ComponentModel.DataAnnotations;
 
 namespace ProductAuction.API.DTOs.Product
@@ -50,6 +50,8 @@ namespace ProductAuction.API.DTOs.Product
         public List<int>? DeleteImageIds { get; set; }
 
         public int? MainImageId { get; set; }
+
+        public int? MainImageIndex { get; set; }
 
     }
 }

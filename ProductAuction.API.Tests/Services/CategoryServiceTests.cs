@@ -168,4 +168,30 @@ public class CategoryServiceTests
         Assert.Equal(200, result.StatusCode);
         Assert.Null(await db.Categories.FindAsync(id));
     }
+
+    [Fact]
+    public async Task DeleteCategoryAsync_WithExistingProducts_ReturnsBadRequest()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var category = new Category { Name = "InUse" };
+        db.Categories.Add(category);
+        await db.SaveChangesAsync();
+        db.Products.Add(new Product
+        {
+            SellerId = "s1",
+            CategoryId = category.Id,
+            Title = "Used Product",
+            Description = "d",
+            Condition = "New",
+            StartingPrice = 100m,
+            BuyoutPrice = 200m
+        });
+        await db.SaveChangesAsync();
+
+        var service = new CategoryService(db);
+        var result = await service.DeleteCategoryAsync(category.Id);
+
+        Assert.Equal(400, result.StatusCode);
+        Assert.NotNull(await db.Categories.FindAsync(category.Id));
+    }
 }

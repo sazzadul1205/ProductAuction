@@ -1,4 +1,4 @@
-﻿namespace ProductAuction.API.DTOs.Sale
+namespace ProductAuction.API.DTOs.Sale
 {
     public class SaleListDto
     {
@@ -16,7 +16,7 @@
         public decimal SellerProceeds { get; set; }
 
         public string Status { get; set; } = string.Empty;
-        public string DeliveryStatus { get; set; } = string.Empty;
+        public string? DeliveryStatus { get; set; }
 
         public DateTime PaymentDeadline { get; set; }
         public DateTime CreatedAt { get; set; }

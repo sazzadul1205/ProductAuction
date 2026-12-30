@@ -10,7 +10,7 @@ namespace ProductAuction.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "Admin,Super Admin")]
+    [Authorize(Policy = "StaffAccess")]
     public class AdminController : ControllerBase
     {
         private readonly IAdminService _adminService;

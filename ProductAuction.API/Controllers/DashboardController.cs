@@ -6,7 +6,7 @@ namespace ProductAuction.API.Controllers
 {
     [Route("api/dashboard")]
     [ApiController]
-    [Authorize(Roles = "Admin,Super Admin")]
+    [Authorize(Policy = "StaffAccess")]
     public class DashboardController : ControllerBase
     {
         private readonly IDashboardService _dashboardService;

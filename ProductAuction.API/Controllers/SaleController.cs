@@ -20,7 +20,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetSales([FromQuery] SalesQueryDto query)
         {
             var result = await _saleService.GetSalesAsync(query);

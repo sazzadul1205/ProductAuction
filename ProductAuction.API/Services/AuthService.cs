@@ -67,7 +67,7 @@ namespace ProductAuction.API.Services
             var roles = await _userManager.GetRolesAsync(user);
             var profile = await _context.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
             var isProfileCompleted = profile != null && profile.IsProfileSetupCompleted;
-            var isStaff = roles.Contains("Admin") || roles.Contains("Super Admin");
+            var isStaff = roles.Any(r => r != "Buyer" && r != "Seller");
             var profileSetupRequired = !isStaff && !isProfileCompleted;
 
             var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };
@@ -128,7 +128,7 @@ namespace ProductAuction.API.Services
             var roles = await _userManager.GetRolesAsync(user);
             var profile = await _context.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
             var isProfileCompleted = profile != null && profile.IsProfileSetupCompleted;
-            var isStaff = roles.Contains("Admin") || roles.Contains("Super Admin");
+            var isStaff = roles.Any(r => r != "Buyer" && r != "Seller");
             var profileSetupRequired = !isStaff && !isProfileCompleted;
 
             var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };

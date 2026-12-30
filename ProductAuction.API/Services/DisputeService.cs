@@ -38,12 +38,25 @@ namespace ProductAuction.API.Services
             if (!string.IsNullOrWhiteSpace(query.Search))
             {
                 var search = query.Search.Trim().ToLower();
+                var matchingUserIds = await _context.UserProfiles.AsNoTracking()
+                    .Where(p => p.FullName.ToLower().Contains(search))
+                    .Select(p => p.UserId)
+                    .ToListAsync();
+                var matchingSaleIds = matchingUserIds.Count > 0
+                    ? await _context.Sales.AsNoTracking()
+                        .Where(s => matchingUserIds.Contains(s.BuyerId) || matchingUserIds.Contains(s.SellerId))
+                        .Select(s => s.Id)
+                        .ToListAsync()
+                    : new List<int>();
+
                 disputesQuery = disputesQuery.Where(d =>
                     (d.Complaint != null && d.Complaint.ToLower().Contains(search)) ||
                     d.Id.ToString().Contains(search) ||
                     d.SaleId.ToString().Contains(search) ||
                     d.ProductId.ToString().Contains(search) ||
-                    (d.EvidenceUrl != null && d.EvidenceUrl.ToLower().Contains(search)));
+                    (d.EvidenceUrl != null && d.EvidenceUrl.ToLower().Contains(search)) ||
+                    matchingUserIds.Contains(d.RaisedBy) ||
+                    matchingSaleIds.Contains(d.SaleId));
             }
 
             var totalCount = await disputesQuery.CountAsync();
@@ -88,6 +101,13 @@ namespace ProductAuction.API.Services
                 return role?.Name ?? "User";
             }
 
+            string GetName(string? userId)
+            {
+                if (string.IsNullOrEmpty(userId)) return "User";
+                var name = profiles.FirstOrDefault(p => p.UserId == userId)?.FullName;
+                return !string.IsNullOrWhiteSpace(name) ? name : GetRole(userId);
+            }
+
             var result = disputes.Select(d =>
             {
                 var sale = sales.FirstOrDefault(s => s.Id == d.SaleId);
@@ -107,10 +127,10 @@ namespace ProductAuction.API.Services
                     d.AdminDecision,
                     d.DecidedBy,
                     d.CreatedAt,
-                    RaisedByName = GetRole(d.RaisedBy),
+                    RaisedByName = GetName(d.RaisedBy),
                     RaisedByRole = GetRole(d.RaisedBy),
                     AgainstUserId = againstUserId,
-                    AgainstName = GetRole(againstUserId),
+                    AgainstName = GetName(againstUserId),
                     AgainstRole = GetRole(againstUserId),
                     Penalty = penalty == null ? null : new { penalty.TotalAmount, penalty.OppositePartyAmount, penalty.PlatformAmount, penalty.AgainstUserId }
                 };
@@ -134,7 +154,7 @@ namespace ProductAuction.API.Services
             if (sale.Status == SaleStatus.Completed) return ServiceResult.BadRequest(new { status = 400, message = "A dispute cannot be raised for a completed sale." });
 
             bool isSeller = sale.SellerId == userId;
-            if (isSeller && DateTime.UtcNow <= sale.PaymentDeadline)
+            if (isSeller && sale.Status != SaleStatus.Dispatched && DateTime.UtcNow <= sale.PaymentDeadline)
                 return ServiceResult.BadRequest(new { status = 400, message = "The seller can only raise a dispute after the payment window has ended." });
 
             var existingDispute = await _context.Disputes.AnyAsync(d => d.SaleId == sale.Id);
@@ -185,8 +205,9 @@ namespace ProductAuction.API.Services
             var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == dispute.ProductId);
             var penalty = await _context.Penalties.FirstOrDefaultAsync(p => p.DisputeId == dispute.Id);
 
-            var involvedUserIds = new List<string> { dispute.RaisedBy, sale.BuyerId, sale.SellerId };
+            var involvedUserIds = new List<string> { dispute.RaisedBy, sale.BuyerId, sale.SellerId }.Distinct().ToList();
 
+            var profiles = await _context.UserProfiles.AsNoTracking().Where(p => involvedUserIds.Contains(p.UserId)).Select(p => new { p.UserId, p.FullName }).ToListAsync();
             var userRoles = await _context.UserRoles.Where(ur => involvedUserIds.Contains(ur.UserId)).ToListAsync();
             var roleIds = userRoles.Select(ur => ur.RoleId).Distinct().ToList();
             var roles = await _context.Roles.Where(r => roleIds.Contains(r.Id)).Select(r => new { r.Id, r.Name }).ToListAsync();
@@ -199,10 +220,17 @@ namespace ProductAuction.API.Services
                 return roles.FirstOrDefault(r => r.Id == ur.RoleId)?.Name ?? "User";
             }
 
+            string GetName(string? uid)
+            {
+                if (string.IsNullOrEmpty(uid)) return "User";
+                var name = profiles.FirstOrDefault(p => p.UserId == uid)?.FullName;
+                return !string.IsNullOrWhiteSpace(name) ? name : GetRole(uid);
+            }
+
             var againstUserId = sale.BuyerId == dispute.RaisedBy ? sale.SellerId : sale.BuyerId;
             var canSendMessages = dispute.Status == DisputeStatus.UnderReview && (isParty || isSuperAdmin || isAssignedAdmin);
 
-            return ServiceResult.Ok(new { status = 200, message = "Dispute retrieved successfully.", data = new { id = dispute.Id, saleId = dispute.SaleId, productId = dispute.ProductId, productTitle = product?.Title, raisedBy = dispute.RaisedBy, raisedByName = GetRole(dispute.RaisedBy), raisedByRole = GetRole(dispute.RaisedBy), againstUserId, againstName = GetRole(againstUserId), againstRole = GetRole(againstUserId), complaint = dispute.Complaint, evidenceUrl = dispute.EvidenceUrl, status = dispute.Status.ToString(), adminDecision = dispute.AdminDecision, decidedBy = dispute.DecidedBy, createdAt = dispute.CreatedAt, canSendMessages, penalty = penalty == null ? null : new { totalAmount = penalty.TotalAmount, oppositePartyAmount = penalty.OppositePartyAmount, platformAmount = penalty.PlatformAmount, againstUserId = penalty.AgainstUserId } } });
+            return ServiceResult.Ok(new { status = 200, message = "Dispute retrieved successfully.", data = new { id = dispute.Id, saleId = dispute.SaleId, productId = dispute.ProductId, productTitle = product?.Title, raisedBy = dispute.RaisedBy, raisedByName = GetName(dispute.RaisedBy), raisedByRole = GetRole(dispute.RaisedBy), againstUserId, againstName = GetName(againstUserId), againstRole = GetRole(againstUserId), complaint = dispute.Complaint, evidenceUrl = dispute.EvidenceUrl, status = dispute.Status.ToString(), adminDecision = dispute.AdminDecision, decidedBy = dispute.DecidedBy, createdAt = dispute.CreatedAt, canSendMessages, penalty = penalty == null ? null : new { totalAmount = penalty.TotalAmount, oppositePartyAmount = penalty.OppositePartyAmount, platformAmount = penalty.PlatformAmount, againstUserId = penalty.AgainstUserId } } });
         }
 
         public async Task<ServiceResult> GetDisputeMessagesAsync(int id, string userId, bool isAdmin, bool isSuperAdmin)
@@ -254,6 +282,9 @@ namespace ProductAuction.API.Services
                 dispute.AssignedAdminId = userId;
                 _context.DisputeMessages.Add(new DisputeMessage { DisputeId = dispute.Id, SenderId = userId, SenderRole = "System", Body = "An admin has joined the dispute review.", CreatedAt = DateTime.UtcNow });
             }
+
+            if (string.IsNullOrWhiteSpace(dto.Body) && (dto.Attachment == null || dto.Attachment.Length == 0))
+                return ServiceResult.BadRequest(new { status = 400, message = "A message body or attachment is required." });
 
             string? attachmentUrl = null;
             if (dto.Attachment != null)

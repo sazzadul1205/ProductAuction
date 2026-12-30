@@ -81,7 +81,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet("pending-approval")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetPendingApprovalProducts([FromQuery] PaginationQueryDto query)
         {
             var result = await _productService.GetPendingApprovalProductsAsync(query);
@@ -89,7 +89,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet("pending-approval/{id}")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetPendingApprovalProductById(int id)
         {
             var result = await _productService.GetPendingApprovalProductByIdAsync(id);
@@ -97,7 +97,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpPut("{id}/approval")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> ReviewProduct(int id, [FromBody] ProductApprovalDto dto)
         {
             var result = await _productService.ReviewProductAsync(id, dto);

@@ -50,7 +50,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpPut("{id}/configure")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> ConfigureAuction(int id, UpdateAuctionScheduleDto dto)
         {
             var result = await _auctionService.ConfigureAuctionAsync(id, dto);
@@ -62,7 +62,7 @@ namespace ProductAuction.API.Controllers
         public async Task<IActionResult> CancelAuction(int id, CancelAuctionDto dto)
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var isAdmin = User.IsInRole("Admin") || User.IsInRole("Super Admin");
+            var isAdmin = User.Claims.Any(c => c.Type == ClaimTypes.Role && c.Value != "Buyer" && c.Value != "Seller");
             var result = await _auctionService.CancelAuctionAsync(id, dto, userId!, isAdmin);
             return StatusCode(result.StatusCode, result.Body);
         }

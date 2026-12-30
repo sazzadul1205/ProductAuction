@@ -391,4 +391,97 @@ public class ProductServiceTests
         Assert.Equal(ProductStatus.Available, (await db.Products.FindAsync(pApprove.Id))!.Status);
         Assert.NotNull(await db.Auctions.FirstOrDefaultAsync(a => a.ProductId == pApprove.Id));
     }
+
+    [Fact]
+    public async Task UpdateProductAsync_WithMainImageIndex_SetsNewImageAsMain()
+    {
+        var (db, product, cat) = await SeedProductWithCategoryAsync(Guid.NewGuid().ToString(), approval: ProductApprovalStatus.Draft, sellerId: "seller1");
+        using (db)
+        {
+            var oldImg = new ProductImage { ProductId = product.Id, ImageUrl = "/uploads/old.jpg", IsMain = true };
+            db.ProductImages.Add(oldImg);
+            await db.SaveChangesAsync();
+
+            var service = CreateService(db);
+            var result = await service.UpdateProductAsync(product.Id, "seller1", new UpdateProductDto
+            {
+                Title = "Updated",
+                Description = "Desc",
+                Condition = "New",
+                StartingPrice = 1000m,
+                BuyoutPrice = 2000m,
+                CategoryId = cat.Id,
+                NewImages = new List<IFormFile> { TestFiles.CreateFile("first.jpg"), TestFiles.CreateFile("second.jpg") },
+                MainImageIndex = 1
+            });
+
+            Assert.Equal(200, result.StatusCode);
+            var images = await db.ProductImages.Where(i => i.ProductId == product.Id).ToListAsync();
+            Assert.Single(images, i => i.IsMain);
+            Assert.EndsWith("second.jpg", images.Single(i => i.IsMain).ImageUrl);
+        }
+    }
+
+    [Fact]
+    public async Task GetMyProductsAsync_ReturnsRejectionReasonLatestAuctionAndCanResetForReAuction()
+    {
+        var (db, rejected, cat) = await SeedProductWithCategoryAsync(Guid.NewGuid().ToString(), ProductApprovalStatus.Rejected, "seller1");
+        using (db)
+        {
+            rejected.RejectionReason = "Missing photo";
+            var reauctioned = new Product
+            {
+                SellerId = "seller1",
+                CategoryId = cat.Id,
+                Title = "ReAuctioned",
+                Description = "d",
+                Condition = "New",
+                StartingPrice = 100m,
+                BuyoutPrice = 200m,
+                ApprovalStatus = ProductApprovalStatus.Approved,
+                CreatedAt = DateTime.UtcNow
+            };
+            var overdueProduct = new Product
+            {
+                SellerId = "seller1",
+                CategoryId = cat.Id,
+                Title = "OverdueItem",
+                Description = "d",
+                Condition = "New",
+                StartingPrice = 100m,
+                BuyoutPrice = 200m,
+                ApprovalStatus = ProductApprovalStatus.Approved,
+                CreatedAt = DateTime.UtcNow
+            };
+            db.Products.AddRange(reauctioned, overdueProduct);
+            await db.SaveChangesAsync();
+
+            var oldAuction = new Auction { ProductId = reauctioned.Id, SellerId = "seller1", Status = AuctionStatus.Completed, Result = AuctionResult.NoWinner };
+            db.Auctions.Add(oldAuction);
+            await db.SaveChangesAsync();
+            var latestAuction = new Auction { ProductId = reauctioned.Id, SellerId = "seller1", Status = AuctionStatus.Active };
+            db.Auctions.Add(latestAuction);
+
+            var overdueAuction = new Auction { ProductId = overdueProduct.Id, SellerId = "seller1", Status = AuctionStatus.Completed, Result = AuctionResult.Sold, BidCount = 2 };
+            db.Auctions.Add(overdueAuction);
+            await db.SaveChangesAsync();
+            db.Sales.Add(new Sale { AuctionId = overdueAuction.Id, ProductId = overdueProduct.Id, BuyerId = "b1", SellerId = "seller1", FinalAmount = 150m, CommissionAmount = 15m, SellerProceeds = 135m, Status = SaleStatus.PaymentOverdue });
+            await db.SaveChangesAsync();
+
+            var service = CreateService(db);
+            var json = JsonBody.ToElement((await service.GetMyProductsAsync("seller1", new PaginationQueryDto())).Body);
+            var items = json.GetProperty("data").EnumerateArray().ToList();
+
+            var rejItem = items.Single(i => i.GetProperty("Id").GetInt32() == rejected.Id);
+            Assert.Equal("Missing photo", rejItem.GetProperty("RejectionReason").GetString());
+
+            var reItem = items.Single(i => i.GetProperty("Id").GetInt32() == reauctioned.Id);
+            Assert.Equal(latestAuction.Id, reItem.GetProperty("AuctionId").GetInt32());
+            Assert.Equal("Active", reItem.GetProperty("AuctionStatus").GetString());
+            Assert.False(reItem.GetProperty("CanResetForReAuction").GetBoolean());
+
+            var odItem = items.Single(i => i.GetProperty("Id").GetInt32() == overdueProduct.Id);
+            Assert.True(odItem.GetProperty("CanResetForReAuction").GetBoolean());
+        }
+    }
 }

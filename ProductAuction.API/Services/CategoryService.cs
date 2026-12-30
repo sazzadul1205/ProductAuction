@@ -111,6 +111,15 @@ namespace ProductAuction.API.Services
                 });
             }
 
+            if (await _context.Products.AnyAsync(p => p.CategoryId == id))
+            {
+                return ServiceResult.BadRequest(new
+                {
+                    status = 400,
+                    message = "Cannot delete category because products are currently using it."
+                });
+            }
+
             _context.Categories.Remove(category);
             await _context.SaveChangesAsync();
 

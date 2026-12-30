@@ -243,6 +243,9 @@ public class SaleServiceTests
         Assert.Equal(200, ok.StatusCode);
         Assert.Equal(DeliveryStatus.NonDeliveryReported, (await db.DeliveryRecords.FindAsync(delivery.Id))!.Status);
         Assert.Equal(SaleStatus.Disputed, (await db.Sales.FindAsync(sale.Id))!.Status);
+        var dispute = await db.Disputes.SingleOrDefaultAsync(d => d.SaleId == sale.Id);
+        Assert.NotNull(dispute);
+        Assert.Equal(DisputeStatus.Open, dispute!.Status);
     }
 
     [Fact]

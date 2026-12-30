@@ -43,24 +43,30 @@ namespace ProductAuction.API.Services
             if (!string.IsNullOrWhiteSpace(auctionStatus) && auctionStatus != "All")
             {
                 if (auctionStatus == "No Auction") productsQuery = productsQuery.Where(p => !_context.Auctions.Any(a => a.ProductId == p.Id));
-                else if (auctionStatus == "NoWinner") productsQuery = productsQuery.Where(p => _context.Auctions.Any(a => a.ProductId == p.Id && a.Result == AuctionResult.NoWinner));
-                else if (Enum.TryParse<AuctionStatus>(auctionStatus, ignoreCase: true, out var parsedAuctionStatus)) productsQuery = productsQuery.Where(p => _context.Auctions.Any(a => a.ProductId == p.Id && a.Status == parsedAuctionStatus));
+                else if (auctionStatus == "NoWinner") productsQuery = productsQuery.Where(p => _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).Select(a => a.Result).FirstOrDefault() == AuctionResult.NoWinner);
+                else if (Enum.TryParse<AuctionStatus>(auctionStatus, ignoreCase: true, out var parsedAuctionStatus)) productsQuery = productsQuery.Where(p => _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).Select(a => (AuctionStatus?)a.Status).FirstOrDefault() == parsedAuctionStatus);
             }
 
             var totalCount = await productsQuery.CountAsync();
 
             var products = await productsQuery.OrderByDescending(p => p.CreatedAt).Skip((page - 1) * pageSize).Take(pageSize).Select(p => new ProductListResponseDto
             {
-                Id = p.Id, Title = p.Title, ShortSummary = p.ShortSummary, StartingPrice = p.StartingPrice, BuyoutPrice = p.BuyoutPrice, ApprovalStatus = p.ApprovalStatus.ToString(), Status = p.Status.ToString(),
+                Id = p.Id, Title = p.Title, ShortSummary = p.ShortSummary, StartingPrice = p.StartingPrice, BuyoutPrice = p.BuyoutPrice, ApprovalStatus = p.ApprovalStatus.ToString(), RejectionReason = p.RejectionReason, Status = p.Status.ToString(),
                 MainImageUrl = _context.ProductImages.Where(i => i.ProductId == p.Id && i.IsMain).AsNoTracking().Select(i => i.ImageUrl).FirstOrDefault(),
                 CreatedAt = p.CreatedAt,
-                AuctionStatus = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.Status.ToString()).FirstOrDefault(),
-                AuctionStartTime = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.StartTime).FirstOrDefault(),
-                AuctionEndTime = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.EndTime).FirstOrDefault(),
-                AuctionId = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.Id).FirstOrDefault(),
-                AuctionBidCount = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.BidCount).FirstOrDefault(),
-                AuctionCurrentHighestBid = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.CurrentHighestBid).FirstOrDefault(),
-                AuctionCancellationReason = _context.Auctions.Where(a => a.ProductId == p.Id).AsNoTracking().Select(a => a.CancellationReason).FirstOrDefault()
+                AuctionStatus = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => a.Status.ToString()).FirstOrDefault(),
+                AuctionStartTime = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => a.StartTime).FirstOrDefault(),
+                AuctionEndTime = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => a.EndTime).FirstOrDefault(),
+                AuctionId = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => (int?)a.Id).FirstOrDefault(),
+                AuctionBidCount = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => (int?)a.BidCount).FirstOrDefault(),
+                AuctionCurrentHighestBid = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => a.CurrentHighestBid).FirstOrDefault(),
+                AuctionCancellationReason = _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id).AsNoTracking().Select(a => a.CancellationReason).FirstOrDefault(),
+                CanResetForReAuction = p.ApprovalStatus == ProductApprovalStatus.Approved
+                    && !_context.Auctions.Any(a => a.ProductId == p.Id && (a.Status == AuctionStatus.Active || a.Status == AuctionStatus.Upcoming))
+                    && _context.Auctions.Where(a => a.ProductId == p.Id).OrderByDescending(a => a.Id)
+                        .Select(a => a.Result == AuctionResult.NoWinner
+                            || (a.Result == AuctionResult.Sold && _context.Sales.Any(s => s.AuctionId == a.Id && s.Status == SaleStatus.PaymentOverdue)))
+                        .FirstOrDefault()
             }).ToListAsync();
 
             return ServiceResult.Ok(new { status = 200, message = "Products retrieved successfully.", data = products, pagination = new { page, pageSize, totalCount } });
@@ -169,6 +175,7 @@ namespace ProductAuction.API.Services
                 }
             }
 
+            var newImagesList = new List<ProductImage>();
             if (dto.NewImages != null && dto.NewImages.Count > 0)
             {
                 var uploadedUrls = new List<string>();
@@ -181,6 +188,7 @@ namespace ProductAuction.API.Services
                         var newImage = new ProductImage { ProductId = product.Id, ImageUrl = imageUrl, IsMain = false };
                         _context.ProductImages.Add(newImage);
                         images.Add(newImage);
+                        newImagesList.Add(newImage);
                     }
                 }
                 catch (ArgumentException ex)
@@ -191,7 +199,12 @@ namespace ProductAuction.API.Services
                 }
             }
 
-            if (dto.MainImageId.HasValue)
+            if (dto.MainImageIndex.HasValue && dto.MainImageIndex.Value >= 0 && dto.MainImageIndex.Value < newImagesList.Count)
+            {
+                foreach (var img in images) img.IsMain = false;
+                newImagesList[dto.MainImageIndex.Value].IsMain = true;
+            }
+            else if (dto.MainImageId.HasValue)
             {
                 var chosen = images.FirstOrDefault(i => i.Id == dto.MainImageId.Value);
                 if (chosen == null) return ServiceResult.BadRequest(new { status = 400, message = "The selected main image does not belong to this product." });

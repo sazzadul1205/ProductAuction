@@ -25,7 +25,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpPost]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> CreateCategory(CreateCategoryDto dto)
         {
             var result = await _categoryService.CreateCategoryAsync(dto);
@@ -33,7 +33,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpDelete("{id}")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> DeleteCategory(int id)
         {
             var result = await _categoryService.DeleteCategoryAsync(id);

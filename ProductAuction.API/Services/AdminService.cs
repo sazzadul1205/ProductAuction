@@ -121,7 +121,7 @@ namespace ProductAuction.API.Services
                 {
                     status = 400,
                     message = "Failed to create account.",
-                    errors = result.Errors
+                    errors = result.Errors.Select(e => e.Description)
                 });
             }
 
@@ -133,7 +133,7 @@ namespace ProductAuction.API.Services
                 {
                     status = 400,
                     message = "Failed to assign role.",
-                    errors = roleResult.Errors
+                    errors = roleResult.Errors.Select(e => e.Description)
                 });
             }
 
@@ -141,6 +141,7 @@ namespace ProductAuction.API.Services
             {
                 UserId = user.Id,
                 FullName = dto.FullName,
+                IsProfileSetupCompleted = true,
                 CreatedAt = DateTime.UtcNow
             });
 
@@ -997,10 +998,14 @@ namespace ProductAuction.API.Services
                     .Select(p => p.Id)
                     .ToListAsync();
 
+                var matchingTypes = Enum.GetValues<ReservationType>()
+                    .Where(v => v.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
                 queryable = queryable.Where(r =>
                     matchingWalletIds.Contains(r.WalletId) ||
                     (r.ProductId.HasValue && matchingProductIds.Contains(r.ProductId.Value)) ||
-                    r.Type.ToString().ToLower().Contains(term));
+                    matchingTypes.Contains(r.Type));
             }
 
             var totalCount = await queryable.CountAsync();
@@ -1115,10 +1120,13 @@ namespace ProductAuction.API.Services
             if (!string.IsNullOrWhiteSpace(search))
             {
                 var term = search.Trim();
+                var matchingTypes = Enum.GetValues<WalletTransactionType>()
+                    .Where(v => v.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
 
                 txQuery = txQuery.Where(t =>
                     (t.Reference != null && t.Reference.Contains(term)) ||
-                    t.Type.ToString().Contains(term));
+                    matchingTypes.Contains(t.Type));
             }
 
             txQuery = txQuery.OrderByDescending(t => t.CreatedAt);
@@ -1139,6 +1147,11 @@ namespace ProductAuction.API.Services
                 })
                 .ToListAsync();
 
+            var sellerTotal = sellerTotals?.Balance ?? 0m;
+            var sellerReserved = sellerTotals?.Reserved ?? 0m;
+            var buyerTotal = buyerTotals?.Balance ?? 0m;
+            var buyerReserved = buyerTotals?.Reserved ?? 0m;
+
             return ServiceResult.Ok(new
             {
                 status = 200,
@@ -1153,15 +1166,15 @@ namespace ProductAuction.API.Services
                     },
                     sellerBalances = new
                     {
-                        balance = sellerTotals?.Balance ?? 0m,
-                        reservedBalance = sellerTotals?.Reserved ?? 0m,
-                        total = (sellerTotals?.Balance ?? 0m) + (sellerTotals?.Reserved ?? 0m)
+                        balance = sellerTotal - sellerReserved,
+                        reservedBalance = sellerReserved,
+                        total = sellerTotal
                     },
                     buyerBalances = new
                     {
-                        balance = buyerTotals?.Balance ?? 0m,
-                        reservedBalance = buyerTotals?.Reserved ?? 0m,
-                        total = (buyerTotals?.Balance ?? 0m) + (buyerTotals?.Reserved ?? 0m)
+                        balance = buyerTotal - buyerReserved,
+                        reservedBalance = buyerReserved,
+                        total = buyerTotal
                     },
                     transactions = new
                     {

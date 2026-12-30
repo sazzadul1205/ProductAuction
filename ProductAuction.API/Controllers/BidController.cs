@@ -28,6 +28,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet("auction/{auctionId}/bids")]
+        [AllowAnonymous]
         public async Task<IActionResult> GetAuctionBidHistory(int auctionId)
         {
             var result = await _bidService.GetAuctionBidHistoryAsync(auctionId);
@@ -35,7 +36,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet("auction/{auctionId}/bids/admin")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetAuctionBidHistoryForAdmin(int auctionId)
         {
             var result = await _bidService.GetAuctionBidHistoryForAdminAsync(auctionId);

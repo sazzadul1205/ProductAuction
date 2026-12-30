@@ -140,7 +140,10 @@ namespace ProductAuction.API.Services
             if (!string.IsNullOrWhiteSpace(search))
             {
                 var term = search.Trim();
-                txQuery = txQuery.Where(t => (t.Reference != null && t.Reference.Contains(term)) || t.Type.ToString().Contains(term));
+                var matchingTypes = Enum.GetValues<WalletTransactionType>()
+                    .Where(v => v.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                txQuery = txQuery.Where(t => (t.Reference != null && t.Reference.Contains(term)) || matchingTypes.Contains(t.Type));
             }
 
             txQuery = txQuery.OrderByDescending(t => t.CreatedAt);
@@ -182,7 +185,10 @@ namespace ProductAuction.API.Services
             {
                 var term = search.Trim();
                 var matchingProductIds = await _context.Products.Where(p => p.Title.Contains(term)).Select(p => p.Id).ToListAsync();
-                reservationsQuery = reservationsQuery.Where(r => r.Type.ToString().Contains(term) || (r.ProductId != null && matchingProductIds.Contains(r.ProductId.Value)));
+                var matchingTypes = Enum.GetValues<ReservationType>()
+                    .Where(v => v.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                reservationsQuery = reservationsQuery.Where(r => matchingTypes.Contains(r.Type) || (r.ProductId != null && matchingProductIds.Contains(r.ProductId.Value)));
             }
 
             var totalCount = await reservationsQuery.CountAsync();

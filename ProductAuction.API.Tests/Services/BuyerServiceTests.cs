@@ -134,4 +134,36 @@ public class BuyerServiceTests
         var disputed = JsonBody.ToElement((await service.GetWonAuctionsAsync("buyer1", new PaginationQueryDto { Filter = "Disputed" })).Body);
         Assert.Equal(1, disputed.GetProperty("data").GetProperty("items").GetArrayLength());
     }
+
+    [Fact]
+    public async Task GetWonAuctionsAsync_FiltersDispatchedAndIncludesItInTotalSpent()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var cat = new Category { Name = "Cat" };
+        db.Categories.Add(cat);
+        await db.SaveChangesAsync();
+
+        var p1 = new Product { SellerId = "s1", CategoryId = cat.Id, Title = "Shipped Phone", Description = "d", Condition = "New", StartingPrice = 500m, BuyoutPrice = 1000m };
+        var p2 = new Product { SellerId = "s1", CategoryId = cat.Id, Title = "Paid Tablet", Description = "d", Condition = "New", StartingPrice = 300m, BuyoutPrice = 600m };
+        db.Products.AddRange(p1, p2);
+        await db.SaveChangesAsync();
+
+        var a1 = new Auction { ProductId = p1.Id, SellerId = "s1", Status = AuctionStatus.Completed, Result = AuctionResult.Sold, WinnerId = "buyer1", CurrentHighestBid = 600m, EndTime = DateTime.UtcNow.AddDays(-2) };
+        var a2 = new Auction { ProductId = p2.Id, SellerId = "s1", Status = AuctionStatus.Completed, Result = AuctionResult.Sold, WinnerId = "buyer1", CurrentHighestBid = 400m, EndTime = DateTime.UtcNow.AddDays(-1) };
+        db.Auctions.AddRange(a1, a2);
+        await db.SaveChangesAsync();
+
+        var s1 = new Sale { AuctionId = a1.Id, ProductId = p1.Id, BuyerId = "buyer1", SellerId = "s1", FinalAmount = 600m, CommissionAmount = 60m, SellerProceeds = 540m, Status = SaleStatus.Dispatched };
+        var s2 = new Sale { AuctionId = a2.Id, ProductId = p2.Id, BuyerId = "buyer1", SellerId = "s1", FinalAmount = 400m, CommissionAmount = 40m, SellerProceeds = 360m, Status = SaleStatus.Paid };
+        db.Sales.AddRange(s1, s2);
+        await db.SaveChangesAsync();
+        db.DeliveryRecords.Add(new DeliveryRecord { SaleId = s2.Id, Status = DeliveryStatus.AwaitingDispatch, DispatchDeadline = DateTime.UtcNow.AddDays(3) });
+        await db.SaveChangesAsync();
+
+        var service = new BuyerService(db, NullLogger<BuyerService>.Instance);
+        var dispatched = JsonBody.ToElement((await service.GetWonAuctionsAsync("buyer1", new PaginationQueryDto { Filter = "Dispatched" })).Body);
+        Assert.Equal(1, dispatched.GetProperty("data").GetProperty("items").GetArrayLength());
+        Assert.Equal("Shipped Phone", dispatched.GetProperty("data").GetProperty("items")[0].GetProperty("productTitle").GetString());
+        Assert.Equal(1000m, dispatched.GetProperty("data").GetProperty("totalSpent").GetDecimal());
+    }
 }

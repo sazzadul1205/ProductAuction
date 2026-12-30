@@ -35,7 +35,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet("pending-verification")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetPendingVerificationProfiles()
         {
             var result = await _profileService.GetPendingVerificationProfilesAsync();
@@ -43,7 +43,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpPut("{id}/verify")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> VerifyProfile(int id, VerifyProfileDto dto)
         {
             var adminId = User.FindFirstValue(ClaimTypes.NameIdentifier);

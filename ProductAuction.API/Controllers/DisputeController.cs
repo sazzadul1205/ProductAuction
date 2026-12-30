@@ -20,7 +20,7 @@ namespace ProductAuction.API.Controllers
         }
 
         [HttpGet]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetAllDisputes([FromQuery] PaginationQueryDto query)
         {
             var result = await _disputeService.GetAllDisputesAsync(query);
@@ -40,7 +40,7 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var isSuperAdmin = User.IsInRole("Super Admin");
-            var isAdmin = isSuperAdmin || User.IsInRole("Admin");
+            var isAdmin = User.Claims.Any(c => c.Type == ClaimTypes.Role && c.Value != "Buyer" && c.Value != "Seller");
             var result = await _disputeService.GetDisputeByIdAsync(id, userId!, isAdmin, isSuperAdmin);
             return StatusCode(result.StatusCode, result.Body);
         }
@@ -50,7 +50,7 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var isSuperAdmin = User.IsInRole("Super Admin");
-            var isAdmin = isSuperAdmin || User.IsInRole("Admin");
+            var isAdmin = User.Claims.Any(c => c.Type == ClaimTypes.Role && c.Value != "Buyer" && c.Value != "Seller");
             var result = await _disputeService.GetDisputeMessagesAsync(id, userId!, isAdmin, isSuperAdmin);
             return StatusCode(result.StatusCode, result.Body);
         }
@@ -60,13 +60,13 @@ namespace ProductAuction.API.Controllers
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var isSuperAdmin = User.IsInRole("Super Admin");
-            var isAdmin = isSuperAdmin || User.IsInRole("Admin");
+            var isAdmin = User.Claims.Any(c => c.Type == ClaimTypes.Role && c.Value != "Buyer" && c.Value != "Seller");
             var result = await _disputeService.SendDisputeMessageAsync(id, userId!, isAdmin, isSuperAdmin, dto);
             return StatusCode(result.StatusCode, result.Body);
         }
 
         [HttpPut("{id}/resolve")]
-        [Authorize(Roles = "Admin,Super Admin")]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> ResolveDispute(int id, ResolveDisputeDto dto)
         {
             var adminId = User.FindFirstValue(ClaimTypes.NameIdentifier);

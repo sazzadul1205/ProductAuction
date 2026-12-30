@@ -273,4 +273,22 @@ public class DisputeServiceTests
         Assert.Equal(2000m, (await db.Wallets.FindAsync(buyerWallet.Id))!.Balance);
         Assert.Empty(await db.Penalties.ToListAsync());
     }
+
+    [Fact]
+    public async Task SendDisputeMessageAsync_AllowsImageOnlyAndRejectsEmptyBodyWithoutAttachment()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var (_, _, sale, _, _, _) = await SeedDisputeScenarioAsync(db, SaleStatus.Disputed);
+        var dispute = new Dispute { SaleId = sale.Id, ProductId = sale.ProductId, RaisedBy = "buyer1", Complaint = "C", Status = DisputeStatus.UnderReview, CreatedAt = DateTime.UtcNow };
+        db.Disputes.Add(dispute);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+
+        var emptyRes = await service.SendDisputeMessageAsync(dispute.Id, "buyer1", false, false, new CreateDisputeMessageDto { Body = "   ", Attachment = null });
+        Assert.Equal(400, emptyRes.StatusCode);
+
+        var imgOnlyRes = await service.SendDisputeMessageAsync(dispute.Id, "buyer1", false, false, new CreateDisputeMessageDto { Body = "", Attachment = TestFiles.CreateFile("proof.jpg") });
+        Assert.Equal(200, imgOnlyRes.StatusCode);
+    }
 }
