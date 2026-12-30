@@ -83,4 +83,16 @@ public class ImageUploadServiceTests : IDisposable
         Assert.True(await _service.DeleteImageAsync(uploadedUrl));
         Assert.False(File.Exists(savedPath));
     }
+
+    [Fact]
+    public async Task UploadImageAsync_CreatesUploadsDirectoryIfMissing()
+    {
+        Directory.Delete(_uploadsDir, recursive: true);
+        Assert.False(Directory.Exists(_uploadsDir));
+
+        var url = await _service.UploadImageAsync(TestFiles.CreateFile("fresh.png", new byte[] { 1, 2, 3 }));
+
+        Assert.True(Directory.Exists(_uploadsDir));
+        Assert.True(File.Exists(Path.Combine(_uploadsDir, Path.GetFileName(url))));
+    }
 }

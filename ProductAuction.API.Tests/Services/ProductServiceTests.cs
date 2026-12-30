@@ -16,9 +16,12 @@ public class ProductServiceTests
 {
     private static ProductService CreateService(AppDbContext db, Mock<IImageUploadService>? imageMock = null)
     {
-        imageMock ??= new Mock<IImageUploadService>();
-        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync((IFormFile f) => $"/uploads/{f.FileName}");
-        imageMock.Setup(x => x.DeleteImageAsync(It.IsAny<string>())).ReturnsAsync(true);
+        if (imageMock == null)
+        {
+            imageMock = new Mock<IImageUploadService>();
+            imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync((IFormFile f) => $"/uploads/{f.FileName}");
+            imageMock.Setup(x => x.DeleteImageAsync(It.IsAny<string>())).ReturnsAsync(true);
+        }
         return new ProductService(db, imageMock.Object, NullLogger<ProductService>.Instance);
     }
 
@@ -171,6 +174,32 @@ public class ProductServiceTests
         var images = await db.ProductImages.Where(i => i.ProductId == product.Id).ToListAsync();
         Assert.Equal(2, images.Count);
         Assert.EndsWith("b.jpg", images.Single(i => i.IsMain).ImageUrl);
+    }
+
+    [Fact]
+    public async Task CreateProductAsync_WhenSecondImageFailsUpload_Returns400DeletesFirstAndLeavesNoOrphanProduct()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var category = new Category { Name = "Cat" };
+        db.Categories.Add(category);
+        await db.SaveChangesAsync();
+
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.SetupSequence(x => x.UploadImageAsync(It.IsAny<IFormFile>()))
+            .ReturnsAsync("/uploads/first.jpg")
+            .ThrowsAsync(new ArgumentException("Only JPG, JPEG, PNG, and WEBP images are allowed."));
+        imageMock.Setup(x => x.DeleteImageAsync("/uploads/first.jpg")).ReturnsAsync(true);
+
+        var service = CreateService(db, imageMock);
+        var result = await service.CreateProductAsync("seller1", new CreateProductDto
+        {
+            Title = "Orphan?", Description = "D", Condition = "New", StartingPrice = 100m, BuyoutPrice = 200m, CategoryId = category.Id,
+            Images = new List<IFormFile> { TestFiles.CreateFile("a.jpg"), TestFiles.CreateFile("bad.exe") }
+        });
+
+        Assert.Equal(400, result.StatusCode);
+        Assert.Empty(await db.Products.ToListAsync());
+        imageMock.Verify(x => x.DeleteImageAsync("/uploads/first.jpg"), Times.Once);
     }
 
     [Fact]

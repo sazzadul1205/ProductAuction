@@ -42,43 +42,47 @@ public class DisputeControllerTests
         _serviceMock.Verify(s => s.CreateDisputeAsync("user-1", dto), Times.Once);
     }
 
-    [Fact]
-    public async Task GetDisputeById_ForwardsIdAndUserId()
+    [Theory]
+    [InlineData("Super Admin", true, true)]
+    [InlineData("Admin", true, false)]
+    [InlineData("Buyer", false, false)]
+    public async Task GetDisputeById_ForwardsRoleFlags(string role, bool expectedAdmin, bool expectedSuper)
     {
-        _serviceMock.Setup(s => s.GetDisputeByIdAsync(2, "user-1")).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        ControllerTestHelper.SetUser(_controller, "user-1", "u@test.com", role);
+        _serviceMock.Setup(s => s.GetDisputeByIdAsync(2, "user-1", expectedAdmin, expectedSuper)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
 
         var res = Assert.IsType<ObjectResult>(await _controller.GetDisputeById(2));
         Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.GetDisputeByIdAsync(2, "user-1"), Times.Once);
+        _serviceMock.Verify(s => s.GetDisputeByIdAsync(2, "user-1", expectedAdmin, expectedSuper), Times.Once);
     }
 
-    [Fact]
-    public async Task GetDisputeMessages_ForwardsIdAndUserId()
+    [Theory]
+    [InlineData("Super Admin", true, true)]
+    [InlineData("Admin", true, false)]
+    [InlineData("Seller", false, false)]
+    public async Task GetDisputeMessages_ForwardsRoleFlags(string role, bool expectedAdmin, bool expectedSuper)
     {
-        _serviceMock.Setup(s => s.GetDisputeMessagesAsync(2, "user-1")).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        ControllerTestHelper.SetUser(_controller, "user-1", "u@test.com", role);
+        _serviceMock.Setup(s => s.GetDisputeMessagesAsync(2, "user-1", expectedAdmin, expectedSuper)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
 
         var res = Assert.IsType<ObjectResult>(await _controller.GetDisputeMessages(2));
         Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.GetDisputeMessagesAsync(2, "user-1"), Times.Once);
+        _serviceMock.Verify(s => s.GetDisputeMessagesAsync(2, "user-1", expectedAdmin, expectedSuper), Times.Once);
     }
 
-    [Fact]
-    public async Task SendDisputeMessage_ReturnsForbidResultWhenServiceSetsForbid()
+    [Theory]
+    [InlineData("Super Admin", true, true)]
+    [InlineData("Admin", true, false)]
+    [InlineData("Buyer", false, false)]
+    public async Task SendDisputeMessage_ForwardsRoleFlagsAndReturnsObjectResult(string role, bool expectedAdmin, bool expectedSuper)
     {
+        ControllerTestHelper.SetUser(_controller, "user-1", "u@test.com", role);
         var dto = new CreateDisputeMessageDto { Body = "hi" };
-        _serviceMock.Setup(s => s.SendDisputeMessageAsync(2, "user-1", dto)).ReturnsAsync(ServiceResult.Forbidden(noBody: true));
-
-        Assert.IsType<ForbidResult>(await _controller.SendDisputeMessage(2, dto));
-    }
-
-    [Fact]
-    public async Task SendDisputeMessage_ReturnsObjectResultOtherwise()
-    {
-        var dto = new CreateDisputeMessageDto { Body = "hi" };
-        _serviceMock.Setup(s => s.SendDisputeMessageAsync(2, "user-1", dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        _serviceMock.Setup(s => s.SendDisputeMessageAsync(2, "user-1", expectedAdmin, expectedSuper, dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
 
         var res = Assert.IsType<ObjectResult>(await _controller.SendDisputeMessage(2, dto));
         Assert.Equal(200, res.StatusCode);
+        _serviceMock.Verify(s => s.SendDisputeMessageAsync(2, "user-1", expectedAdmin, expectedSuper, dto), Times.Once);
     }
 
     [Fact]

@@ -17,8 +17,11 @@ public class DisputeServiceTests
 {
     private static DisputeService CreateService(AppDbContext db, Mock<IImageUploadService>? imageMock = null)
     {
-        imageMock ??= new Mock<IImageUploadService>();
-        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync("/uploads/evidence.jpg");
+        if (imageMock == null)
+        {
+            imageMock = new Mock<IImageUploadService>();
+            imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync("/uploads/evidence.jpg");
+        }
         return new DisputeService(db, imageMock.Object, NullLogger<DisputeService>.Instance);
     }
 
@@ -128,24 +131,73 @@ public class DisputeServiceTests
 
         var service = CreateService(db);
 
-        Assert.Equal(404, (await service.GetDisputeByIdAsync(99999, "buyer1")).StatusCode);
-        Assert.Equal(403, (await service.GetDisputeByIdAsync(dispute.Id, "stranger")).StatusCode);
-        Assert.Equal(200, (await service.GetDisputeByIdAsync(dispute.Id, "buyer1")).StatusCode);
+        Assert.Equal(404, (await service.GetDisputeByIdAsync(99999, "buyer1", false, false)).StatusCode);
+        Assert.Equal(403, (await service.GetDisputeByIdAsync(dispute.Id, "stranger", false, false)).StatusCode);
+        Assert.Equal(200, (await service.GetDisputeByIdAsync(dispute.Id, "buyer1", false, false)).StatusCode);
 
-        Assert.Equal(403, (await service.GetDisputeMessagesAsync(dispute.Id, "stranger")).StatusCode);
-        Assert.Equal(400, (await service.SendDisputeMessageAsync(dispute.Id, "buyer1", new CreateDisputeMessageDto { Body = "Hi" })).StatusCode);
+        Assert.Equal(403, (await service.GetDisputeMessagesAsync(dispute.Id, "stranger", false, false)).StatusCode);
+        Assert.Equal(400, (await service.SendDisputeMessageAsync(dispute.Id, "buyer1", false, false, new CreateDisputeMessageDto { Body = "Hi" })).StatusCode);
 
         dispute.Status = DisputeStatus.UnderReview;
         await db.SaveChangesAsync();
 
-        Assert.Equal(403, (await service.SendDisputeMessageAsync(dispute.Id, "stranger", new CreateDisputeMessageDto { Body = "Hi" })).StatusCode);
-        var sent = await service.SendDisputeMessageAsync(dispute.Id, "buyer1", new CreateDisputeMessageDto { Body = "Here is proof", Attachment = TestFiles.CreateFile("a.jpg") });
+        Assert.Equal(403, (await service.SendDisputeMessageAsync(dispute.Id, "stranger", false, false, new CreateDisputeMessageDto { Body = "Hi" })).StatusCode);
+        var sent = await service.SendDisputeMessageAsync(dispute.Id, "buyer1", false, false, new CreateDisputeMessageDto { Body = "Here is proof", Attachment = TestFiles.CreateFile("a.jpg") });
         Assert.Equal(200, sent.StatusCode);
 
-        var msgs = JsonBody.ToElement((await service.GetDisputeMessagesAsync(dispute.Id, "seller1")).Body).GetProperty("data");
+        var msgs = JsonBody.ToElement((await service.GetDisputeMessagesAsync(dispute.Id, "seller1", false, false)).Body).GetProperty("data");
         Assert.Equal(1, msgs.GetArrayLength());
         Assert.Equal("Buyer", msgs[0].GetProperty("senderRole").GetString());
         Assert.Equal("/uploads/evidence.jpg", msgs[0].GetProperty("attachmentUrl").GetString());
+    }
+
+    [Fact]
+    public async Task AdminAndSuperAdminAccess_EnforcesAssignmentAndAutoAssignsOnFirstMessage()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var (_, _, sale, _, _, _) = await SeedDisputeScenarioAsync(db, SaleStatus.Disputed);
+        var dispute = new Dispute { SaleId = sale.Id, ProductId = sale.ProductId, RaisedBy = "buyer1", Complaint = "C", Status = DisputeStatus.UnderReview, CreatedAt = DateTime.UtcNow };
+        db.Disputes.Add(dispute);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+
+        // Unassigned dispute: any admin can view and message; first admin message auto-assigns
+        Assert.Equal(200, (await service.GetDisputeByIdAsync(dispute.Id, "admin1", isAdmin: true, isSuperAdmin: false)).StatusCode);
+        Assert.Equal(200, (await service.GetDisputeMessagesAsync(dispute.Id, "admin1", isAdmin: true, isSuperAdmin: false)).StatusCode);
+        Assert.Equal(200, (await service.SendDisputeMessageAsync(dispute.Id, "admin1", isAdmin: true, isSuperAdmin: false, new CreateDisputeMessageDto { Body = "Looking into it" })).StatusCode);
+        Assert.Equal("admin1", (await db.Disputes.FindAsync(dispute.Id))!.AssignedAdminId);
+        Assert.Contains(await db.DisputeMessages.ToListAsync(), m => m.SenderRole == "System");
+
+        // Another regular admin is blocked (403)
+        Assert.Equal(403, (await service.GetDisputeByIdAsync(dispute.Id, "admin2", isAdmin: true, isSuperAdmin: false)).StatusCode);
+        Assert.Equal(403, (await service.GetDisputeMessagesAsync(dispute.Id, "admin2", isAdmin: true, isSuperAdmin: false)).StatusCode);
+        Assert.Equal(403, (await service.SendDisputeMessageAsync(dispute.Id, "admin2", isAdmin: true, isSuperAdmin: false, new CreateDisputeMessageDto { Body = "Hijack" })).StatusCode);
+
+        // Super Admin can always view and message
+        Assert.Equal(200, (await service.GetDisputeByIdAsync(dispute.Id, "super1", isAdmin: true, isSuperAdmin: true)).StatusCode);
+        Assert.Equal(200, (await service.GetDisputeMessagesAsync(dispute.Id, "super1", isAdmin: true, isSuperAdmin: true)).StatusCode);
+        Assert.Equal(200, (await service.SendDisputeMessageAsync(dispute.Id, "super1", isAdmin: true, isSuperAdmin: true, new CreateDisputeMessageDto { Body = "Override" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateDisputeAndSendMessage_WithInvalidImage_Returns400()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var (_, _, sale, _, _, _) = await SeedDisputeScenarioAsync(db, SaleStatus.Paid);
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ThrowsAsync(new ArgumentException("Invalid file type."));
+        var service = CreateService(db, imageMock);
+
+        var createRes = await service.CreateDisputeAsync("buyer1", new CreateDisputeDto { SaleId = sale.Id, Complaint = "Issue", EvidenceImage = TestFiles.CreateFile("bad.txt") });
+        Assert.Equal(400, createRes.StatusCode);
+
+        var dispute = new Dispute { SaleId = sale.Id, ProductId = sale.ProductId, RaisedBy = "buyer1", Complaint = "C", Status = DisputeStatus.UnderReview, CreatedAt = DateTime.UtcNow };
+        db.Disputes.Add(dispute);
+        await db.SaveChangesAsync();
+
+        var msgRes = await service.SendDisputeMessageAsync(dispute.Id, "buyer1", false, false, new CreateDisputeMessageDto { Body = "Proof", Attachment = TestFiles.CreateFile("bad.txt") });
+        Assert.Equal(400, msgRes.StatusCode);
     }
 
     [Fact]

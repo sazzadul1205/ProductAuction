@@ -53,11 +53,12 @@ public class ProductControllerTests
     }
 
     [Fact]
-    public async Task UpdateProduct_HandlesForbidAndObjectResult()
+    public async Task UpdateProduct_Propagates403And200ObjectResult()
     {
         var dto = new UpdateProductDto { Title = "Item" };
-        _serviceMock.Setup(s => s.UpdateProductAsync(8, "seller-1", dto)).ReturnsAsync(ServiceResult.Forbidden(noBody: true));
-        Assert.IsType<ForbidResult>(await _controller.UpdateProduct(8, dto));
+        _serviceMock.Setup(s => s.UpdateProductAsync(8, "seller-1", dto)).ReturnsAsync(ServiceResult.Forbidden(new { status = 403 }));
+        var forbidden = Assert.IsType<ObjectResult>(await _controller.UpdateProduct(8, dto));
+        Assert.Equal(403, forbidden.StatusCode);
 
         _serviceMock.Setup(s => s.UpdateProductAsync(8, "seller-1", dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
         var res = Assert.IsType<ObjectResult>(await _controller.UpdateProduct(8, dto));
@@ -65,10 +66,11 @@ public class ProductControllerTests
     }
 
     [Fact]
-    public async Task SubmitForApproval_HandlesForbidAndObjectResult()
+    public async Task SubmitForApproval_Propagates403And200ObjectResult()
     {
-        _serviceMock.Setup(s => s.SubmitForApprovalAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Forbidden(noBody: true));
-        Assert.IsType<ForbidResult>(await _controller.SubmitForApproval(8));
+        _serviceMock.Setup(s => s.SubmitForApprovalAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Forbidden(new { status = 403 }));
+        var forbidden = Assert.IsType<ObjectResult>(await _controller.SubmitForApproval(8));
+        Assert.Equal(403, forbidden.StatusCode);
 
         _serviceMock.Setup(s => s.SubmitForApprovalAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
         var res = Assert.IsType<ObjectResult>(await _controller.SubmitForApproval(8));
@@ -76,10 +78,11 @@ public class ProductControllerTests
     }
 
     [Fact]
-    public async Task WithdrawSubmission_HandlesForbidAndObjectResult()
+    public async Task WithdrawSubmission_Propagates403And200ObjectResult()
     {
-        _serviceMock.Setup(s => s.WithdrawSubmissionAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Forbidden(noBody: true));
-        Assert.IsType<ForbidResult>(await _controller.WithdrawSubmission(8));
+        _serviceMock.Setup(s => s.WithdrawSubmissionAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Forbidden(new { status = 403 }));
+        var forbidden = Assert.IsType<ObjectResult>(await _controller.WithdrawSubmission(8));
+        Assert.Equal(403, forbidden.StatusCode);
 
         _serviceMock.Setup(s => s.WithdrawSubmissionAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
         var res = Assert.IsType<ObjectResult>(await _controller.WithdrawSubmission(8));
@@ -87,10 +90,11 @@ public class ProductControllerTests
     }
 
     [Fact]
-    public async Task DeleteProduct_HandlesForbidAndObjectResult()
+    public async Task DeleteProduct_Propagates403And200ObjectResult()
     {
-        _serviceMock.Setup(s => s.DeleteProductAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Forbidden(noBody: true));
-        Assert.IsType<ForbidResult>(await _controller.DeleteProduct(8));
+        _serviceMock.Setup(s => s.DeleteProductAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Forbidden(new { status = 403 }));
+        var forbidden = Assert.IsType<ObjectResult>(await _controller.DeleteProduct(8));
+        Assert.Equal(403, forbidden.StatusCode);
 
         _serviceMock.Setup(s => s.DeleteProductAsync(8, "seller-1")).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
         var res = Assert.IsType<ObjectResult>(await _controller.DeleteProduct(8));

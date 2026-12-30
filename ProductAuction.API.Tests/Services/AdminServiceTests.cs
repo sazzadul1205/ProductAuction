@@ -90,19 +90,25 @@ public class AdminServiceTests
     }
 
     [Fact]
-    public async Task ResetUserPasswordAsync_GuardsPlatformAndBuyerSellerAndResetsAdmin()
+    public async Task ResetUserPasswordAsync_GuardsPlatformBuyerSellerAndRequiresSuperAdminForStaffAdmins()
     {
         using var harness = new IdentityTestHarness();
         var platform = await harness.CreateUserAsync("platform@sys.local", userName: "platform-system-account");
         var buyer = await harness.CreateUserAsync("buyer@test.com", roles: "Buyer");
         var admin = await harness.CreateUserAsync("admin@test.com", "OldPass@123!", roles: "Admin");
+        var superAdmin = await harness.CreateUserAsync("super@test.com", "OldPass@123!", roles: "Super Admin");
         var service = CreateService(harness);
 
-        Assert.Equal(404, (await service.ResetUserPasswordAsync("missing", new AdminResetPasswordDto { NewPassword = "NewPass@123!" })).StatusCode);
-        Assert.Equal(400, (await service.ResetUserPasswordAsync(platform.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" })).StatusCode);
-        Assert.Equal(400, (await service.ResetUserPasswordAsync(buyer.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" })).StatusCode);
+        Assert.Equal(404, (await service.ResetUserPasswordAsync("missing", new AdminResetPasswordDto { NewPassword = "NewPass@123!" }, true)).StatusCode);
+        Assert.Equal(400, (await service.ResetUserPasswordAsync(platform.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" }, true)).StatusCode);
+        Assert.Equal(400, (await service.ResetUserPasswordAsync(buyer.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" }, true)).StatusCode);
 
-        var ok = await service.ResetUserPasswordAsync(admin.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" });
+        // Regular Admin cannot reset Admin or Super Admin password
+        Assert.Equal(403, (await service.ResetUserPasswordAsync(admin.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" }, false)).StatusCode);
+        Assert.Equal(403, (await service.ResetUserPasswordAsync(superAdmin.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" }, false)).StatusCode);
+
+        // Super Admin can reset Admin password
+        var ok = await service.ResetUserPasswordAsync(admin.Id, new AdminResetPasswordDto { NewPassword = "NewPass@123!" }, true);
         Assert.Equal(200, ok.StatusCode);
         Assert.True(await harness.UserManager.CheckPasswordAsync(admin, "NewPass@123!"));
     }

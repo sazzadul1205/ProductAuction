@@ -30,8 +30,11 @@ public class AuthServiceTests
         Mock<IImageUploadService>? imageMock = null,
         Mock<IJwtTokenService>? jwtMock = null)
     {
-        imageMock ??= new Mock<IImageUploadService>();
-        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync((IFormFile f) => $"/uploads/{f.FileName}");
+        if (imageMock == null)
+        {
+            imageMock = new Mock<IImageUploadService>();
+            imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync((IFormFile f) => $"/uploads/{f.FileName}");
+        }
         jwtMock ??= new Mock<IJwtTokenService>();
         jwtMock.Setup(x => x.GenerateAccessToken(It.IsAny<IEnumerable<Claim>>())).Returns("access-token");
         jwtMock.Setup(x => x.GenerateRefreshToken()).Returns(() => $"refresh-{Guid.NewGuid():N}");
@@ -185,23 +188,54 @@ public class AuthServiceTests
     }
 
     [Fact]
-    public async Task RefreshAsync_RotatesActiveTokenAndRejectsInvalid()
+    public async Task RefreshAsync_RotatesActiveTokenRejectsReplayAndRejectsExpired()
     {
         using var harness = new IdentityTestHarness();
         var user = await harness.CreateUserAsync("ref@test.com", roles: "Buyer");
         var active = new RefreshToken { Token = "valid-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(10), IsActive = true };
         var inactive = new RefreshToken { Token = "dead-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(-1), IsActive = false };
-        harness.Db.RefreshTokens.AddRange(active, inactive);
+        var expiredButActive = new RefreshToken { Token = "exp-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddMinutes(-1), IsActive = true };
+        var revokedButActive = new RefreshToken { Token = "rev-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(5), IsActive = true, IsRevoked = true };
+        harness.Db.RefreshTokens.AddRange(active, inactive, expiredButActive, revokedButActive);
         await harness.Db.SaveChangesAsync();
         var service = CreateService(harness);
 
         Assert.Equal(401, (await service.RefreshAsync(new RefreshTokenDto { RefreshToken = "missing" })).StatusCode);
         Assert.Equal(401, (await service.RefreshAsync(new RefreshTokenDto { RefreshToken = "dead-rt" })).StatusCode);
+        Assert.Equal(401, (await service.RefreshAsync(new RefreshTokenDto { RefreshToken = "exp-rt" })).StatusCode);
+        Assert.Equal(401, (await service.RefreshAsync(new RefreshTokenDto { RefreshToken = "rev-rt" })).StatusCode);
 
         var ok = await service.RefreshAsync(new RefreshTokenDto { RefreshToken = "valid-rt" });
         Assert.Equal(200, ok.StatusCode);
-        Assert.True((await harness.Db.RefreshTokens.FindAsync(active.Id))!.IsRevoked);
-        Assert.Equal(3, await harness.Db.RefreshTokens.CountAsync());
+
+        var rotated = await harness.Db.RefreshTokens.FindAsync(active.Id);
+        Assert.True(rotated!.IsRevoked);
+        Assert.False(rotated.IsActive);
+
+        // Immediate replay of rotated token must fail
+        Assert.Equal(401, (await service.RefreshAsync(new RefreshTokenDto { RefreshToken = "valid-rt" })).StatusCode);
+        Assert.Equal(5, await harness.Db.RefreshTokens.CountAsync());
+    }
+
+    [Fact]
+    public async Task UpdateMeAsync_WithInvalidImage_ReturnsBadRequest()
+    {
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("badimg@test.com");
+        harness.Db.UserProfiles.Add(new UserProfile { UserId = user.Id, FullName = "User" });
+        await harness.Db.SaveChangesAsync();
+
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ThrowsAsync(new ArgumentException("Invalid image format."));
+        var service = CreateService(harness, imageMock);
+
+        var res = await service.UpdateMeAsync(user.Id, new UpdateProfileDto
+        {
+            FullName = "User",
+            NationalIdFrontImage = TestFiles.CreateFile("bad.exe")
+        });
+
+        Assert.Equal(400, res.StatusCode);
     }
 
     [Fact]

@@ -90,14 +90,27 @@ public class CategoryServiceTests
     }
 
     [Fact]
-    public async Task CreateCategoryAsync_WithWhitespaceName_CreatesCategoryDocumentingCurrentBehavior()
+    public async Task CreateCategoryAsync_WithWhitespaceName_ReturnsBadRequest()
     {
         using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
         var service = new CategoryService(db);
 
-        // Service only checks IsNullOrEmpty; whitespace passes, so it is created
         var result = await service.CreateCategoryAsync(new CreateCategoryDto { Name = "   " });
-        Assert.Equal(200, result.StatusCode);
+        Assert.Equal(400, result.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateCategoryAsync_TrimsAndChecksDuplicateCaseInsensitively()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var service = new CategoryService(db);
+
+        var created = await service.CreateCategoryAsync(new CreateCategoryDto { Name = "  Electronics  " });
+        Assert.Equal(200, created.StatusCode);
+        Assert.Equal("Electronics", (await db.Categories.SingleAsync()).Name);
+
+        var dup = await service.CreateCategoryAsync(new CreateCategoryDto { Name = "electronics" });
+        Assert.Equal(400, dup.StatusCode);
     }
 
     [Fact]

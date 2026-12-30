@@ -17,8 +17,11 @@ public class SaleServiceTests
 {
     private static SaleService CreateService(AppDbContext db, Mock<IImageUploadService>? imageMock = null)
     {
-        imageMock ??= new Mock<IImageUploadService>();
-        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync("/uploads/proof.jpg");
+        if (imageMock == null)
+        {
+            imageMock = new Mock<IImageUploadService>();
+            imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync("/uploads/proof.jpg");
+        }
         return new SaleService(db, imageMock.Object, NullLogger<SaleService>.Instance);
     }
 
@@ -195,6 +198,23 @@ public class SaleServiceTests
         var delivery = await db.DeliveryRecords.SingleAsync(d => d.SaleId == sale.Id);
         Assert.Equal(DeliveryStatus.Dispatched, delivery.Status);
         Assert.Equal("/uploads/proof.jpg", delivery.TrackingEvidence);
+    }
+
+    [Fact]
+    public async Task DispatchSaleAsync_WithInvalidImage_ReturnsBadRequest()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        var (_, _, sale, _, _) = await SeedSaleAsync(db, SaleStatus.Paid);
+        sale.PaymentSubmittedAt = DateTime.UtcNow.AddHours(-1);
+        sale.SellerNotifiedAt = DateTime.UtcNow.AddHours(-1);
+        await db.SaveChangesAsync();
+
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ThrowsAsync(new ArgumentException("Image size cannot exceed 5 MB."));
+        var service = CreateService(db, imageMock);
+
+        var res = await service.DispatchSaleAsync(sale.Id, "seller1", new DispatchSaleDto { DispatchInfo = "Courier #1", TrackingEvidenceImage = TestFiles.CreateFile("huge.jpg") });
+        Assert.Equal(400, res.StatusCode);
     }
 
     [Fact]

@@ -16,8 +16,11 @@ public class WalletServiceTests
 {
     private static WalletService CreateService(AppDbContext db, Mock<IImageUploadService>? imageMock = null)
     {
-        imageMock ??= new Mock<IImageUploadService>();
-        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync("/uploads/receipt.jpg");
+        if (imageMock == null)
+        {
+            imageMock = new Mock<IImageUploadService>();
+            imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync("/uploads/receipt.jpg");
+        }
         return new WalletService(db, imageMock.Object, NullLogger<WalletService>.Instance);
     }
 
@@ -74,6 +77,21 @@ public class WalletServiceTests
         Assert.Equal(wallet.Id, dr.WalletId);
         Assert.Equal(500m, dr.Amount);
         Assert.Equal(DepositRequestStatus.PendingVerification, dr.Status);
+    }
+
+    [Fact]
+    public async Task CreateDepositRequestAsync_WithInvalidImage_ReturnsBadRequest()
+    {
+        using var db = TestDb.CreateContext(Guid.NewGuid().ToString());
+        db.Wallets.Add(new Wallet { UserId = "user1", Balance = 0m, ReservedBalance = 0m });
+        await db.SaveChangesAsync();
+
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ThrowsAsync(new ArgumentException("Only JPG, JPEG, PNG, and WEBP images are allowed."));
+        var service = CreateService(db, imageMock);
+
+        var result = await service.CreateDepositRequestAsync("user1", new CreateDepositRequestDto { Method = "Bank", Amount = 500m, TransactionReference = "ref-bad", ReceiptImage = TestFiles.CreateFile("bad.txt") });
+        Assert.Equal(400, result.StatusCode);
     }
 
     [Fact]

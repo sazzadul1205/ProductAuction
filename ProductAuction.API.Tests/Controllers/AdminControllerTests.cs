@@ -60,15 +60,18 @@ public class AdminControllerTests
         _serviceMock.Verify(s => s.EditUserAsync("target-1", dto, "u-1", expectedSuper), Times.Once);
     }
 
-    [Fact]
-    public async Task ResetUserPassword_ForwardsIdAndDto()
+    [Theory]
+    [InlineData("Super Admin", true)]
+    [InlineData("Admin", false)]
+    public async Task ResetUserPassword_ForwardsIdDtoAndIsSuperAdmin(string role, bool expectedSuper)
     {
+        ControllerTestHelper.SetUser(_controller, "u-1", "u1@test.com", role);
         var dto = new AdminResetPasswordDto { NewPassword = "Password@123!" };
-        _serviceMock.Setup(s => s.ResetUserPasswordAsync("target-1", dto)).ReturnsAsync(ServiceResult.BadRequest(new { err = true }));
+        _serviceMock.Setup(s => s.ResetUserPasswordAsync("target-1", dto, expectedSuper)).ReturnsAsync(ServiceResult.BadRequest(new { err = true }));
 
         var res = Assert.IsType<ObjectResult>(await _controller.ResetUserPassword("target-1", dto));
         Assert.Equal(400, res.StatusCode);
-        _serviceMock.Verify(s => s.ResetUserPasswordAsync("target-1", dto), Times.Once);
+        _serviceMock.Verify(s => s.ResetUserPasswordAsync("target-1", dto, expectedSuper), Times.Once);
     }
 
     [Fact]
