@@ -6,6 +6,17 @@ using System.Text.Json;
 
 namespace ProductAuction.API.Tests.Infrastructure;
 
+public static class ActionResultHelper
+{
+    public static (int StatusCode, object? Body) Unwrap(IActionResult result)
+    {
+        if (result is ForbidResult)
+            return (403, null);
+        var obj = Assert.IsAssignableFrom<ObjectResult>(result);
+        return (obj.StatusCode ?? 200, obj.Value);
+    }
+}
+
 public static class TestFiles
 {
     public static IFormFile CreateFile(string name = "file.jpg", byte[]? content = null, string contentType = "image/jpeg")

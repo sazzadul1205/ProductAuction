@@ -1,9 +1,12 @@
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using ProductAuction.API.Data;
 using ProductAuction.API.DTOs.Common;
 using ProductAuction.API.DTOs.Wallet;
-using ProductAuction.API.Services.Interfaces;
+using ProductAuction.API.Models;
+using ProductAuction.API.Models.Enums;
+using ProductAuction.API.Services;
 using System.Security.Claims;
 
 namespace ProductAuction.API.Controllers
@@ -13,51 +16,210 @@ namespace ProductAuction.API.Controllers
     [Authorize]
     public class WalletController : ControllerBase
     {
-        private readonly IWalletService _walletService;
+        private readonly AppDbContext _context;
+        private readonly IImageUploadService _imageUploadService;
+        private readonly ILogger<WalletController> _logger;
 
-        public WalletController(IWalletService walletService)
+        public WalletController(AppDbContext context, IImageUploadService imageUploadService, ILogger<WalletController> logger)
         {
-            _walletService = walletService;
+            _context = context;
+            _imageUploadService = imageUploadService;
+            _logger = logger;
         }
 
         [HttpGet("me")]
         public async Task<IActionResult> GetMyWallet()
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _walletService.GetMyWalletAsync(userId!);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (userId == null)
+                return Unauthorized(new { status = 401, message = "User ID not found." });
+
+            var wallet = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == userId);
+            if (wallet == null)
+                return NotFound(new { status = 404, message = "Wallet not found." });
+
+            var availableBalance = wallet.Balance - wallet.ReservedBalance;
+            return Ok(new { status = 200, message = "Wallet retrieved successfully.", data = new { id = wallet.Id, balance = wallet.Balance, reservedBalance = wallet.ReservedBalance, availableBalance } });
         }
 
         [HttpPost("deposit-request")]
         public async Task<IActionResult> CreateDepositRequest([FromForm] CreateDepositRequestDto dto)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _walletService.CreateDepositRequestAsync(userId!, dto);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (userId == null)
+                return Unauthorized(new { status = 401, message = "User ID not found." });
+            if (dto == null || dto.ReceiptImage == null)
+                return BadRequest(new { status = 400, message = "Deposit request data and receipt image are required." });
+
+            var wallet = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == userId);
+            if (wallet == null)
+                return NotFound(new { status = 404, message = "Wallet not found." });
+
+            string receiptImageUrl;
+            try
+            {
+                receiptImageUrl = await _imageUploadService.UploadImageAsync(dto.ReceiptImage);
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { status = 400, message = ex.Message });
+            }
+
+            var depositRequest = new DepositRequest
+            {
+                WalletId = wallet.Id,
+                Method = dto.Method,
+                Amount = dto.Amount,
+                TransactionReference = dto.TransactionReference,
+                ReceiptImageUrl = receiptImageUrl,
+                Status = DepositRequestStatus.PendingVerification,
+                CreatedAt = DateTime.UtcNow
+            };
+
+            _context.DepositRequests.Add(depositRequest);
+            await _context.SaveChangesAsync();
+
+            return Ok(new { status = 200, message = "Deposit request submitted successfully.", data = new { depositRequest.Id, depositRequest.Amount, depositRequest.Method, depositRequest.Status, depositRequest.CreatedAt } });
         }
 
         [HttpGet("deposit-requests")]
         public async Task<IActionResult> GetMyDepositRequests([FromQuery] PaginationQueryDto query)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _walletService.GetMyDepositRequestsAsync(userId!, query);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (userId == null)
+                return Unauthorized(new { status = 401, message = "User ID not found." });
+
+            var wallet = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == userId);
+            if (wallet == null)
+                return NotFound(new { status = 404, message = "Wallet not found." });
+
+            var page = query.Page < 1 ? 1 : query.Page;
+            var pageSize = query.PageSize < 1 ? 20 : (query.PageSize > 100 ? 100 : query.PageSize);
+            var search = query.Search;
+            var filter = query.Filter;
+
+            var requestsQuery = _context.DepositRequests.Where(d => d.WalletId == wallet.Id).AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(filter) && filter != "All" && Enum.TryParse<DepositRequestStatus>(filter, ignoreCase: true, out var parsedStatus))
+                requestsQuery = requestsQuery.Where(d => d.Status == parsedStatus);
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                requestsQuery = requestsQuery.Where(d => d.Method.Contains(term) || d.TransactionReference.Contains(term));
+            }
+
+            requestsQuery = requestsQuery.OrderByDescending(d => d.CreatedAt);
+            var totalCount = await requestsQuery.CountAsync();
+
+            var requests = await requestsQuery.Skip((page - 1) * pageSize).Take(pageSize).Select(d => new DepositRequestResponseDto
+            {
+                Id = d.Id,
+                WalletId = d.WalletId,
+                Method = d.Method,
+                Amount = d.Amount,
+                TransactionReference = d.TransactionReference,
+                ReceiptImageUrl = d.ReceiptImageUrl,
+                Status = d.Status.ToString(),
+                RejectionReason = d.RejectionReason,
+                CreatedAt = d.CreatedAt
+            }).ToListAsync();
+
+            return Ok(new { status = 200, message = "Deposit requests retrieved successfully.", data = requests, pagination = new { page, pageSize, totalCount } });
         }
 
         [HttpGet("transactions")]
         public async Task<IActionResult> GetMyTransactions([FromQuery] PaginationQueryDto query)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _walletService.GetMyTransactionsAsync(userId!, query);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (userId == null)
+                return Unauthorized(new { status = 401, message = "User ID not found." });
+
+            var wallet = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == userId);
+            if (wallet == null)
+                return NotFound(new { status = 404, message = "Wallet not found." });
+
+            var page = query.Page < 1 ? 1 : query.Page;
+            var pageSize = query.PageSize < 1 ? 20 : (query.PageSize > 100 ? 100 : query.PageSize);
+            var search = query.Search;
+            var filter = query.Filter;
+
+            var txQuery = _context.WalletTransactions.Where(t => t.WalletId == wallet.Id).AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(filter) && filter != "All" && Enum.TryParse<WalletTransactionType>(filter, ignoreCase: true, out var parsedType))
+                txQuery = txQuery.Where(t => t.Type == parsedType);
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                var matchingTypes = Enum.GetValues<WalletTransactionType>()
+                    .Where(v => v.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                txQuery = txQuery.Where(t => (t.Reference != null && t.Reference.Contains(term)) || matchingTypes.Contains(t.Type));
+            }
+
+            txQuery = txQuery.OrderByDescending(t => t.CreatedAt);
+            var totalCount = await txQuery.CountAsync();
+
+            var transactions = await txQuery.Skip((page - 1) * pageSize).Take(pageSize).Select(t => new WalletTransactionResponseDto
+            {
+                Id = t.Id,
+                Type = t.Type.ToString(),
+                Amount = t.Amount,
+                BalanceAfter = t.BalanceAfter,
+                Reference = t.Reference,
+                CreatedAt = t.CreatedAt
+            }).ToListAsync();
+
+            return Ok(new { status = 200, message = "Wallet transactions retrieved successfully.", data = transactions, pagination = new { page, pageSize, totalCount } });
         }
 
         [HttpGet("reservations")]
         public async Task<IActionResult> GetMyReservations([FromQuery] PaginationQueryDto query)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _walletService.GetMyReservationsAsync(userId!, query);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (userId == null)
+                return Unauthorized(new { status = 401, message = "User ID not found." });
+
+            var wallet = await _context.Wallets.FirstOrDefaultAsync(w => w.UserId == userId);
+            if (wallet == null)
+                return NotFound(new { status = 404, message = "Wallet not found." });
+
+            var page = query.Page < 1 ? 1 : query.Page;
+            var pageSize = query.PageSize < 1 ? 20 : (query.PageSize > 100 ? 100 : query.PageSize);
+            var search = query.Search;
+            var filter = query.Filter;
+
+            var reservationsQuery = _context.WalletReservations.Where(r => r.WalletId == wallet.Id).AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(filter) && filter != "All" && Enum.TryParse<ReservationStatus>(filter, ignoreCase: true, out var parsedStatus))
+                reservationsQuery = reservationsQuery.Where(r => r.Status == parsedStatus);
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                var matchingProductIds = await _context.Products.Where(p => p.Title.Contains(term)).Select(p => p.Id).ToListAsync();
+                var matchingTypes = Enum.GetValues<ReservationType>()
+                    .Where(v => v.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                reservationsQuery = reservationsQuery.Where(r => matchingTypes.Contains(r.Type) || (r.ProductId != null && matchingProductIds.Contains(r.ProductId.Value)));
+            }
+
+            var totalCount = await reservationsQuery.CountAsync();
+
+            var reservations = await reservationsQuery.OrderByDescending(r => r.Id).Skip((page - 1) * pageSize).Take(pageSize).Select(r => new
+            {
+                r.Id,
+                r.ProductId,
+                ProductTitle = _context.Products.Where(p => p.Id == r.ProductId).Select(p => p.Title).FirstOrDefault(),
+                r.AuctionId,
+                r.SaleId,
+                Type = r.Type.ToString(),
+                r.Amount,
+                Status = r.Status.ToString()
+            }).ToListAsync();
+
+            return Ok(new { status = 200, message = "Wallet reservations retrieved successfully.", data = reservations, pagination = new { page, pageSize, totalCount } });
         }
     }
 }

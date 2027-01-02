@@ -1,9 +1,14 @@
+using Google.Apis.Auth;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using ProductAuction.API.Data;
 using ProductAuction.API.DTOs.Auth;
 using ProductAuction.API.DTOs.Profile;
-using ProductAuction.API.Services.Interfaces;
+using ProductAuction.API.Models;
+using ProductAuction.API.Services;
 using System.Security.Claims;
 
 namespace ProductAuction.API.Controllers
@@ -12,11 +17,21 @@ namespace ProductAuction.API.Controllers
     [ApiController]
     public class AuthController : ControllerBase
     {
-        private readonly IAuthService _authService;
+        private readonly UserManager<IdentityUser> _userManager;
+        private readonly AppDbContext _context;
+        private readonly IConfiguration _configuration;
+        private readonly IImageUploadService _imageUploadService;
+        private readonly IJwtTokenService _jwtTokenService;
+        private readonly ILogger<AuthController> _logger;
 
-        public AuthController(IAuthService authService)
+        public AuthController(UserManager<IdentityUser> userManager, AppDbContext context, IConfiguration configuration, IImageUploadService imageUploadService, IJwtTokenService jwtTokenService, ILogger<AuthController> logger)
         {
-            _authService = authService;
+            _userManager = userManager;
+            _context = context;
+            _configuration = configuration;
+            _imageUploadService = imageUploadService;
+            _jwtTokenService = jwtTokenService;
+            _logger = logger;
         }
 
         [HttpPost("register")]
@@ -31,74 +46,264 @@ namespace ProductAuction.API.Controllers
                     errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage)
                 });
             }
-            var result = await _authService.RegisterAsync(dto);
-            return StatusCode(result.StatusCode, result.Body);
+
+            var existingUser = await _userManager.FindByEmailAsync(dto.Email);
+            if (existingUser != null)
+                return BadRequest(new { status = 400, message = "Email is already registered." });
+
+            var user = new IdentityUser { UserName = dto.Email, Email = dto.Email };
+            var result = await _userManager.CreateAsync(user, dto.Password);
+            if (!result.Succeeded)
+                return BadRequest(new { status = 400, message = "Registration failed.", errors = result.Errors.Select(e => e.Description) });
+
+            var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };
+            var tokenString = _jwtTokenService.GenerateAccessToken(claims);
+            var refreshToken = _jwtTokenService.GenerateRefreshToken();
+            _context.RefreshTokens.Add(new RefreshToken { Token = refreshToken, UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(30) });
+            await _context.SaveChangesAsync();
+
+            return Ok(new { status = 200, message = "Registration successful. Please complete your profile setup.", data = new { email = user.Email, token = tokenString, refreshToken, expiresInMinutes = 120, profileSetupRequired = true } });
         }
 
         [HttpPost("login")]
         [EnableRateLimiting("login")]
         public async Task<IActionResult> Login(LoginDto dto)
         {
-            var result = await _authService.LoginAsync(dto);
-            return StatusCode(result.StatusCode, result.Body);
+            var user = await _userManager.FindByEmailAsync(dto.Email);
+            if (user == null)
+                return Unauthorized(new { status = 401, message = "Invalid email or password." });
+
+            if (await _userManager.IsLockedOutAsync(user))
+                return Unauthorized(new { status = 401, message = "Account is locked." });
+
+            if (!await _userManager.CheckPasswordAsync(user, dto.Password))
+                return Unauthorized(new { status = 401, message = "Invalid email or password." });
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var profile = await _context.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
+            var isProfileCompleted = profile != null && profile.IsProfileSetupCompleted;
+            var isStaff = roles.Any(r => r != "Buyer" && r != "Seller");
+            var profileSetupRequired = !isStaff && !isProfileCompleted;
+
+            var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };
+            foreach (var role in roles) claims.Add(new Claim(ClaimTypes.Role, role));
+            var tokenString = _jwtTokenService.GenerateAccessToken(claims);
+
+            string? refreshToken = null;
+            if (dto.RememberMe)
+            {
+                refreshToken = _jwtTokenService.GenerateRefreshToken();
+                _context.RefreshTokens.Add(new RefreshToken { Token = refreshToken, UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(30) });
+                await _context.SaveChangesAsync();
+            }
+
+            return Ok(new { status = 200, message = "Login successful.", data = new { email = user.Email, roles, token = tokenString, refreshToken, expiresInMinutes = 120, profileSetupRequired } });
         }
 
         [HttpPost("google")]
         public async Task<IActionResult> GoogleLogin([FromBody] GoogleLoginDto dto)
         {
-            var result = await _authService.GoogleLoginAsync(dto);
-            return StatusCode(result.StatusCode, result.Body);
+            if (string.IsNullOrWhiteSpace(dto?.Credential))
+                return BadRequest(new { status = 400, message = "Google credential is required." });
+
+            GoogleJsonWebSignature.Payload payload;
+            try
+            {
+                var settings = new GoogleJsonWebSignature.ValidationSettings();
+                var clientId = _configuration["Google:ClientId"];
+                if (!string.IsNullOrEmpty(clientId)) settings.Audience = new[] { clientId };
+                payload = await GoogleJsonWebSignature.ValidateAsync(dto.Credential, settings);
+            }
+            catch
+            {
+                return Unauthorized(new { status = 401, message = "Invalid Google credential." });
+            }
+
+            var sub = payload.Subject ?? "";
+            var email = payload.Email ?? "";
+            var emailVerified = payload.EmailVerified;
+            if (string.IsNullOrEmpty(sub) || string.IsNullOrEmpty(email) || !emailVerified)
+                return Unauthorized(new { status = 401, message = "Google credential is invalid or email not verified." });
+
+            var user = await _userManager.FindByLoginAsync("Google", sub);
+            if (user == null)
+            {
+                user = await _userManager.FindByEmailAsync(email);
+                if (user != null)
+                    await _userManager.AddLoginAsync(user, new UserLoginInfo("Google", sub, "Google"));
+                else
+                {
+                    user = new IdentityUser { UserName = email, Email = email, EmailConfirmed = true };
+                    var createResult = await _userManager.CreateAsync(user);
+                    if (!createResult.Succeeded)
+                        return BadRequest(new { status = 400, message = "User creation failed.", errors = createResult.Errors.Select(e => e.Description) });
+                    await _userManager.AddLoginAsync(user, new UserLoginInfo("Google", sub, "Google"));
+                }
+            }
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var profile = await _context.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
+            var isProfileCompleted = profile != null && profile.IsProfileSetupCompleted;
+            var isStaff = roles.Any(r => r != "Buyer" && r != "Seller");
+            var profileSetupRequired = !isStaff && !isProfileCompleted;
+
+            var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };
+            foreach (var role in roles) claims.Add(new Claim(ClaimTypes.Role, role));
+            var tokenString = _jwtTokenService.GenerateAccessToken(claims);
+            var refreshToken = _jwtTokenService.GenerateRefreshToken();
+            _context.RefreshTokens.Add(new RefreshToken { Token = refreshToken, UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(30) });
+            await _context.SaveChangesAsync();
+
+            return Ok(new { status = 200, message = "Google login successful.", data = new { email = user.Email, roles, token = tokenString, refreshToken, expiresInMinutes = 120, profileSetupRequired } });
         }
 
         [Authorize]
         [HttpGet("test-token")]
         public IActionResult TestToken()
         {
-            var result = _authService.TestToken(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, User.FindFirst(ClaimTypes.Email)?.Value, User.FindFirst(ClaimTypes.Role)?.Value);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            var email = User?.FindFirst(ClaimTypes.Email)?.Value;
+            var role = User?.FindFirst(ClaimTypes.Role)?.Value;
+            return Ok(new { status = 200, message = "JWT authentication successful.", data = new { userId, email, role } });
         }
 
         [Authorize]
         [HttpGet("me")]
         public async Task<IActionResult> Me()
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _authService.MeAsync(userId!);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(new { status = 401, message = "User identity was not found." });
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+                return Unauthorized(new { status = 401, message = "User account was not found." });
+
+            var profile = await _context.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
+            var roles = await _userManager.GetRolesAsync(user);
+
+            return Ok(new
+            {
+                status = 200,
+                message = "Current user retrieved successfully.",
+                data = new
+                {
+                    account = new { userId = user.Id, email = user.Email, emailConfirmed = user.EmailConfirmed, phoneNumber = user.PhoneNumber, roles },
+                    profile = new { fullName = profile?.FullName, profilePhotoUrl = profile?.ProfilePhotoUrl, address = profile?.Address, city = profile?.City, nationalIdNumber = profile?.NationalIdNumber, nationalIdFrontImageUrl = profile?.NationalIdFrontImageUrl, nationalIdBackImageUrl = profile?.NationalIdBackImageUrl, verificationStatus = profile?.VerificationStatus, rejectionReason = profile?.RejectionReason, isProfileSetupCompleted = profile?.IsProfileSetupCompleted ?? false, createdAt = profile?.CreatedAt, updatedAt = profile?.UpdatedAt }
+                }
+            });
         }
 
         [Authorize]
         [HttpPut("me")]
         public async Task<IActionResult> UpdateMe([FromForm] UpdateProfileDto dto)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _authService.UpdateMeAsync(userId!, dto);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(new { status = 401, message = "User identity was not found." });
+
+            var profile = await _context.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId);
+            if (profile == null)
+                return NotFound(new { status = 404, message = "User profile not found." });
+
+            profile.FullName = dto.FullName;
+            if (dto.ProfilePhotoUrl != null) profile.ProfilePhotoUrl = dto.ProfilePhotoUrl;
+            profile.Address = dto.Address;
+            profile.City = dto.City;
+            profile.NationalIdNumber = dto.NationalIdNumber;
+
+            try
+            {
+                if (dto.NationalIdFrontImage != null)
+                    profile.NationalIdFrontImageUrl = await _imageUploadService.UploadImageAsync(dto.NationalIdFrontImage);
+                if (dto.NationalIdBackImage != null)
+                    profile.NationalIdBackImageUrl = await _imageUploadService.UploadImageAsync(dto.NationalIdBackImage);
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { status = 400, message = ex.Message });
+            }
+
+            profile.UpdatedAt = DateTime.UtcNow;
+
+            if (!string.IsNullOrEmpty(dto.PhoneNumber))
+            {
+                var user = await _userManager.FindByIdAsync(userId);
+                if (user != null)
+                {
+                    var phoneResult = await _userManager.SetPhoneNumberAsync(user, dto.PhoneNumber);
+                    if (!phoneResult.Succeeded)
+                        return BadRequest(new { status = 400, message = "Failed to update phone number." });
+                }
+            }
+
+            await _context.SaveChangesAsync();
+            return Ok(new { status = 200, message = "Profile updated successfully." });
         }
 
         [Authorize]
         [HttpPost("change-password")]
         public async Task<IActionResult> ChangePassword(ChangePasswordDto dto)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _authService.ChangePasswordAsync(userId!, dto);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(new { status = 401, message = "User identity was not found." });
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+                return NotFound(new { status = 404, message = "User account not found." });
+
+            var result = await _userManager.ChangePasswordAsync(user, dto.CurrentPassword, dto.NewPassword);
+            if (!result.Succeeded)
+                return BadRequest(new { status = 400, message = "Password change failed.", errors = result.Errors.Select(e => e.Description) });
+
+            return Ok(new { status = 200, message = "Password changed successfully." });
         }
 
         [HttpPost("refresh")]
         public async Task<IActionResult> Refresh([FromBody] RefreshTokenDto dto)
         {
-            var result = await _authService.RefreshAsync(dto);
-            return StatusCode(result.StatusCode, result.Body);
+            var refreshToken = await _context.RefreshTokens.FirstOrDefaultAsync(rt => rt.Token == dto.RefreshToken);
+            if (refreshToken == null || !refreshToken.IsActive || refreshToken.IsRevoked || refreshToken.IsExpired || refreshToken.ExpiresAt <= DateTime.UtcNow)
+                return Unauthorized(new { status = 401, message = "Invalid or expired refresh token." });
+
+            var user = await _userManager.FindByIdAsync(refreshToken.UserId);
+            if (user == null)
+                return Unauthorized(new { status = 401, message = "User not found." });
+
+            refreshToken.IsRevoked = true;
+            refreshToken.IsActive = false;
+            var roles = await _userManager.GetRolesAsync(user);
+            var claims = new List<Claim> { new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Email, user.Email!) };
+            foreach (var role in roles) claims.Add(new Claim(ClaimTypes.Role, role));
+            var tokenString = _jwtTokenService.GenerateAccessToken(claims);
+            var newRefreshToken = _jwtTokenService.GenerateRefreshToken();
+            _context.RefreshTokens.Add(new RefreshToken { Token = newRefreshToken, UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(30) });
+            await _context.SaveChangesAsync();
+
+            return Ok(new { status = 200, message = "Token refreshed successfully.", data = new { token = tokenString, refreshToken = newRefreshToken, expiresInMinutes = 120 } });
         }
 
         [Authorize]
         [HttpPost("logout")]
         public async Task<IActionResult> Logout([FromBody] LogoutDto dto)
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var result = await _authService.LogoutAsync(userId!, dto);
-            return StatusCode(result.StatusCode, result.Body);
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(new { status = 401, message = "User identity was not found." });
+
+            if (dto.RefreshToken == null)
+                return BadRequest(new { status = 400, message = "Refresh token is required." });
+
+            var refreshToken = await _context.RefreshTokens.FirstOrDefaultAsync(rt => rt.Token == dto.RefreshToken && rt.UserId == userId);
+            if (refreshToken != null && refreshToken.IsActive)
+            {
+                refreshToken.IsRevoked = true;
+                refreshToken.IsActive = false;
+                await _context.SaveChangesAsync();
+            }
+
+            return Ok(new { status = 200, message = "Logged out successfully." });
         }
     }
 }

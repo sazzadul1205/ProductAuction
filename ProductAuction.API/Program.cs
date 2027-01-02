@@ -7,7 +7,6 @@ using Microsoft.IdentityModel.Tokens;
 using ProductAuction.API.Data;
 using ProductAuction.API.Services;
 using ProductAuction.API.Services.Background;
-using ProductAuction.API.Services.Interfaces;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -105,21 +104,6 @@ builder.Services.AddOpenApi();
 // Register Services
 builder.Services.AddScoped<IImageUploadService, ImageUploadService>();
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
-builder.Services.AddScoped<IHealthService, HealthService>();
-builder.Services.AddScoped<ICategoryService, CategoryService>();
-builder.Services.AddScoped<IDashboardService, DashboardService>();
-builder.Services.AddScoped<ISellerService, SellerService>();
-builder.Services.AddScoped<IRoleService, RoleService>();
-builder.Services.AddScoped<IProfileService, ProfileService>();
-builder.Services.AddScoped<IBuyerService, BuyerService>();
-builder.Services.AddScoped<IWalletService, WalletService>();
-builder.Services.AddScoped<IBidService, BidService>();
-builder.Services.AddScoped<IAuthService, AuthService>();
-builder.Services.AddScoped<IAuctionService, AuctionService>();
-builder.Services.AddScoped<ISaleService, SaleService>();
-builder.Services.AddScoped<IProductService, ProductService>();
-builder.Services.AddScoped<IDisputeService, DisputeService>();
-builder.Services.AddScoped<IAdminService, AdminService>();
 
 // Background service
 builder.Services.AddHostedService<AuctionStatusBackgroundService>();

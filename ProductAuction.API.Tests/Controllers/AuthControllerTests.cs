@@ -1,129 +1,292 @@
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using ProductAuction.API.Common;
 using ProductAuction.API.Controllers;
 using ProductAuction.API.DTOs.Auth;
 using ProductAuction.API.DTOs.Profile;
-using ProductAuction.API.Services.Interfaces;
+using ProductAuction.API.Models;
+using ProductAuction.API.Services;
 using ProductAuction.API.Tests.Infrastructure;
+using System.Security.Claims;
 
 namespace ProductAuction.API.Tests.Controllers;
 
 public class AuthControllerTests
 {
-    private readonly Mock<IAuthService> _serviceMock = new();
-    private readonly AuthController _controller;
+    private static IConfiguration CreateConfig() =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Jwt:Key"] = "ThisIsASecretKeyForTestingPurposesOnly123456!",
+                ["Jwt:Issuer"] = "TestIssuer",
+                ["Jwt:Audience"] = "TestAudience",
+                ["Google:ClientId"] = "test-google-client-id"
+            })
+            .Build();
 
-    public AuthControllerTests()
+    private static AuthController CreateController(
+        IdentityTestHarness harness,
+        Mock<IImageUploadService>? imageMock = null,
+        Mock<IJwtTokenService>? jwtMock = null)
     {
-        _controller = new AuthController(_serviceMock.Object);
-        ControllerTestHelper.SetUser(_controller, "u-1", "u1@test.com", "Buyer");
+        if (imageMock == null)
+        {
+            imageMock = new Mock<IImageUploadService>();
+            imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync((IFormFile f) => $"/uploads/{f.FileName}");
+        }
+        jwtMock ??= new Mock<IJwtTokenService>();
+        jwtMock.Setup(x => x.GenerateAccessToken(It.IsAny<IEnumerable<Claim>>())).Returns("access-token");
+        jwtMock.Setup(x => x.GenerateRefreshToken()).Returns(() => $"refresh-{Guid.NewGuid():N}");
+
+        return new AuthController(
+            harness.UserManager,
+            harness.Db,
+            CreateConfig(),
+            imageMock.Object,
+            jwtMock.Object,
+            NullLogger<AuthController>.Instance);
     }
 
     [Fact]
-    public async Task Register_WithInvalidModelState_Returns400WithoutCallingService()
+    public async Task Register_WithInvalidModelState_Returns400WithErrors()
     {
-        _controller.ModelState.AddModelError("Email", "Required");
+        using var harness = new IdentityTestHarness();
+        var controller = CreateController(harness);
+        controller.ModelState.AddModelError("Email", "Required");
 
-        var res = Assert.IsType<BadRequestObjectResult>(await _controller.Register(new RegisterDto()));
+        var res = Assert.IsType<BadRequestObjectResult>(await controller.Register(new RegisterDto()));
         Assert.Equal(400, res.StatusCode);
-        _serviceMock.Verify(s => s.RegisterAsync(It.IsAny<RegisterDto>()), Times.Never);
+        var json = JsonBody.ToElement(res.Value);
+        Assert.Equal(1, json.GetProperty("errors").GetArrayLength());
     }
 
     [Fact]
-    public async Task Register_WithValidModelState_ForwardsDto()
+    public async Task Register_ValidDuplicateAndWeakPassword()
     {
-        var dto = new RegisterDto { Email = "a@b.com", Password = "Password@123!" };
-        _serviceMock.Setup(s => s.RegisterAsync(dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var controller = CreateController(harness);
 
-        var res = Assert.IsType<ObjectResult>(await _controller.Register(dto));
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.RegisterAsync(dto), Times.Once);
+        var weak = ActionResultHelper.Unwrap(await controller.Register(new RegisterDto { Email = "weak@test.com", Password = "123" }));
+        Assert.Equal(400, weak.StatusCode);
+
+        var ok = ActionResultHelper.Unwrap(await controller.Register(new RegisterDto { Email = "new@test.com", Password = "Password@123!" }));
+        Assert.Equal(200, ok.StatusCode);
+        var data = JsonBody.ToElement(ok.Body).GetProperty("data");
+        Assert.Equal("access-token", data.GetProperty("token").GetString());
+        Assert.True(data.GetProperty("profileSetupRequired").GetBoolean());
+        Assert.Single(await harness.Db.RefreshTokens.ToListAsync());
+
+        var dup = ActionResultHelper.Unwrap(await controller.Register(new RegisterDto { Email = "new@test.com", Password = "Password@123!" }));
+        Assert.Equal(400, dup.StatusCode);
     }
 
     [Fact]
-    public async Task Login_ForwardsDtoAndPropagatesUnauthorized()
+    public async Task Login_HandlesInvalidLockedAndValidUsers()
     {
-        var dto = new LoginDto { Email = "a@b.com", Password = "bad" };
-        _serviceMock.Setup(s => s.LoginAsync(dto)).ReturnsAsync(ServiceResult.Unauthorized(new { err = true }));
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("alice@test.com", "Password@123!", roles: "Buyer");
+        var controller = CreateController(harness);
 
-        var res = Assert.IsType<ObjectResult>(await _controller.Login(dto));
-        Assert.Equal(401, res.StatusCode);
-        _serviceMock.Verify(s => s.LoginAsync(dto), Times.Once);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Login(new LoginDto { Email = "missing@test.com", Password = "Password@123!" })).StatusCode);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Login(new LoginDto { Email = "alice@test.com", Password = "Wrong@123!" })).StatusCode);
+
+        await harness.UserManager.SetLockoutEnabledAsync(user, true);
+        await harness.UserManager.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddHours(1));
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Login(new LoginDto { Email = "alice@test.com", Password = "Password@123!" })).StatusCode);
+
+        await harness.UserManager.SetLockoutEndDateAsync(user, null);
+        var okNoRemember = ActionResultHelper.Unwrap(await controller.Login(new LoginDto { Email = "alice@test.com", Password = "Password@123!", RememberMe = false }));
+        Assert.Equal(200, okNoRemember.StatusCode);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, JsonBody.ToElement(okNoRemember.Body).GetProperty("data").GetProperty("refreshToken").ValueKind);
+
+        var okRemember = ActionResultHelper.Unwrap(await controller.Login(new LoginDto { Email = "alice@test.com", Password = "Password@123!", RememberMe = true }));
+        Assert.Equal(200, okRemember.StatusCode);
+        Assert.Single(await harness.Db.RefreshTokens.ToListAsync());
     }
 
     [Fact]
-    public async Task GoogleLogin_ForwardsDto()
+    public async Task GoogleLogin_MissingOrInvalidCredential_ReturnsErrorOffline()
     {
-        var dto = new GoogleLoginDto { Credential = "cred" };
-        _serviceMock.Setup(s => s.GoogleLoginAsync(dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var controller = CreateController(harness);
 
-        var res = Assert.IsType<ObjectResult>(await _controller.GoogleLogin(dto));
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.GoogleLoginAsync(dto), Times.Once);
+        Assert.Equal(400, ActionResultHelper.Unwrap(await controller.GoogleLogin(new GoogleLoginDto { Credential = "" })).StatusCode);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.GoogleLogin(new GoogleLoginDto { Credential = "not-a-valid-google-jwt" })).StatusCode);
     }
 
     [Fact]
-    public void TestToken_ExtractsClaimsAndForwardsToService()
+    public void TestToken_ExtractsAndReturnsUserClaims()
     {
-        _serviceMock.Setup(s => s.TestToken("u-1", "u1@test.com", "Buyer")).Returns(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var controller = CreateController(harness);
+        ControllerTestHelper.SetUser(controller, "u-1", "u1@test.com", "Buyer");
 
-        var res = Assert.IsType<ObjectResult>(_controller.TestToken());
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.TestToken("u-1", "u1@test.com", "Buyer"), Times.Once);
+        var (statusCode, body) = ActionResultHelper.Unwrap(controller.TestToken());
+
+        Assert.Equal(200, statusCode);
+        var data = JsonBody.ToElement(body).GetProperty("data");
+        Assert.Equal("u-1", data.GetProperty("userId").GetString());
+        Assert.Equal("u1@test.com", data.GetProperty("email").GetString());
+        Assert.Equal("Buyer", data.GetProperty("role").GetString());
     }
 
     [Fact]
-    public async Task Me_ForwardsUserId()
+    public async Task Me_HandlesEmptyMissingAndValidUser()
     {
-        _serviceMock.Setup(s => s.MeAsync("u-1")).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("me@test.com", roles: "Seller");
+        harness.Db.UserProfiles.Add(new UserProfile { UserId = user.Id, FullName = "Me User", IsProfileSetupCompleted = true });
+        await harness.Db.SaveChangesAsync();
+        var controller = CreateController(harness);
 
-        var res = Assert.IsType<ObjectResult>(await _controller.Me());
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.MeAsync("u-1"), Times.Once);
+        ControllerTestHelper.SetUser(controller, "");
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Me()).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, "missing-id");
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Me()).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, user.Id, "me@test.com", "Seller");
+        var ok = ActionResultHelper.Unwrap(await controller.Me());
+        Assert.Equal(200, ok.StatusCode);
+        var data = JsonBody.ToElement(ok.Body).GetProperty("data");
+        Assert.Equal("me@test.com", data.GetProperty("account").GetProperty("email").GetString());
+        Assert.Equal("Me User", data.GetProperty("profile").GetProperty("fullName").GetString());
     }
 
     [Fact]
-    public async Task UpdateMe_ForwardsUserIdAndDto()
+    public async Task UpdateMe_UpdatesProfileUploadsNidAndSetsPhone()
     {
-        var dto = new UpdateProfileDto { FullName = "Updated" };
-        _serviceMock.Setup(s => s.UpdateMeAsync("u-1", dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("upd@test.com");
+        var profile = new UserProfile { UserId = user.Id, FullName = "Old Name" };
+        harness.Db.UserProfiles.Add(profile);
+        await harness.Db.SaveChangesAsync();
 
-        var res = Assert.IsType<ObjectResult>(await _controller.UpdateMe(dto));
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.UpdateMeAsync("u-1", dto), Times.Once);
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ReturnsAsync((IFormFile f) => $"/uploads/{f.FileName}");
+        var controller = CreateController(harness, imageMock);
+
+        ControllerTestHelper.SetUser(controller, "");
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.UpdateMe(new UpdateProfileDto())).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, "no-profile");
+        Assert.Equal(404, ActionResultHelper.Unwrap(await controller.UpdateMe(new UpdateProfileDto())).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, user.Id);
+        var ok = ActionResultHelper.Unwrap(await controller.UpdateMe(new UpdateProfileDto
+        {
+            FullName = "New Name",
+            Address = "123 St",
+            City = "Dhaka",
+            PhoneNumber = "01700000000",
+            NationalIdNumber = "123456",
+            NationalIdFrontImage = TestFiles.CreateFile("front.jpg"),
+            NationalIdBackImage = TestFiles.CreateFile("back.jpg")
+        }));
+
+        Assert.Equal(200, ok.StatusCode);
+        var updated = await harness.Db.UserProfiles.FindAsync(profile.Id);
+        Assert.Equal("New Name", updated!.FullName);
+        Assert.Equal("/uploads/front.jpg", updated.NationalIdFrontImageUrl);
+        Assert.Equal("/uploads/back.jpg", updated.NationalIdBackImageUrl);
+        Assert.Equal("01700000000", (await harness.UserManager.FindByIdAsync(user.Id))!.PhoneNumber);
     }
 
     [Fact]
-    public async Task ChangePassword_ForwardsUserIdAndDto()
+    public async Task ChangePassword_ValidatesAndUpdatesPassword()
     {
-        var dto = new ChangePasswordDto { CurrentPassword = "old", NewPassword = "new" };
-        _serviceMock.Setup(s => s.ChangePasswordAsync("u-1", dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("cp@test.com", "OldPass@123!");
+        var controller = CreateController(harness);
 
-        var res = Assert.IsType<ObjectResult>(await _controller.ChangePassword(dto));
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.ChangePasswordAsync("u-1", dto), Times.Once);
+        ControllerTestHelper.SetUser(controller, "");
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.ChangePassword(new ChangePasswordDto())).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, "missing");
+        Assert.Equal(404, ActionResultHelper.Unwrap(await controller.ChangePassword(new ChangePasswordDto())).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, user.Id);
+        Assert.Equal(400, ActionResultHelper.Unwrap(await controller.ChangePassword(new ChangePasswordDto { CurrentPassword = "Wrong@123!", NewPassword = "NewPass@123!" })).StatusCode);
+
+        var ok = ActionResultHelper.Unwrap(await controller.ChangePassword(new ChangePasswordDto { CurrentPassword = "OldPass@123!", NewPassword = "NewPass@123!" }));
+        Assert.Equal(200, ok.StatusCode);
+        Assert.True(await harness.UserManager.CheckPasswordAsync(user, "NewPass@123!"));
     }
 
     [Fact]
-    public async Task Refresh_ForwardsDto()
+    public async Task Refresh_RotatesActiveTokenRejectsReplayAndRejectsExpired()
     {
-        var dto = new RefreshTokenDto { RefreshToken = "rt" };
-        _serviceMock.Setup(s => s.RefreshAsync(dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("ref@test.com", roles: "Buyer");
+        var active = new RefreshToken { Token = "valid-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(10), IsActive = true };
+        var inactive = new RefreshToken { Token = "dead-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(-1), IsActive = false };
+        var expiredButActive = new RefreshToken { Token = "exp-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddMinutes(-1), IsActive = true };
+        var revokedButActive = new RefreshToken { Token = "rev-rt", UserId = user.Id, ExpiresAt = DateTime.UtcNow.AddDays(5), IsActive = true, IsRevoked = true };
+        harness.Db.RefreshTokens.AddRange(active, inactive, expiredButActive, revokedButActive);
+        await harness.Db.SaveChangesAsync();
+        var controller = CreateController(harness);
 
-        var res = Assert.IsType<ObjectResult>(await _controller.Refresh(dto));
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.RefreshAsync(dto), Times.Once);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Refresh(new RefreshTokenDto { RefreshToken = "missing" })).StatusCode);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Refresh(new RefreshTokenDto { RefreshToken = "dead-rt" })).StatusCode);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Refresh(new RefreshTokenDto { RefreshToken = "exp-rt" })).StatusCode);
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Refresh(new RefreshTokenDto { RefreshToken = "rev-rt" })).StatusCode);
+
+        var ok = ActionResultHelper.Unwrap(await controller.Refresh(new RefreshTokenDto { RefreshToken = "valid-rt" }));
+        Assert.Equal(200, ok.StatusCode);
+
+        var rotated = await harness.Db.RefreshTokens.FindAsync(active.Id);
+        Assert.True(rotated!.IsRevoked);
+        Assert.False(rotated.IsActive);
+
+        // Immediate replay of rotated token must fail
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Refresh(new RefreshTokenDto { RefreshToken = "valid-rt" })).StatusCode);
+        Assert.Equal(5, await harness.Db.RefreshTokens.CountAsync());
     }
 
     [Fact]
-    public async Task Logout_ForwardsUserIdAndDto()
+    public async Task UpdateMe_WithInvalidImage_ReturnsBadRequest()
     {
-        var dto = new LogoutDto { RefreshToken = "rt" };
-        _serviceMock.Setup(s => s.LogoutAsync("u-1", dto)).ReturnsAsync(ServiceResult.Ok(new { ok = true }));
+        using var harness = new IdentityTestHarness();
+        var user = await harness.CreateUserAsync("badimg@test.com");
+        harness.Db.UserProfiles.Add(new UserProfile { UserId = user.Id, FullName = "User" });
+        await harness.Db.SaveChangesAsync();
 
-        var res = Assert.IsType<ObjectResult>(await _controller.Logout(dto));
-        Assert.Equal(200, res.StatusCode);
-        _serviceMock.Verify(s => s.LogoutAsync("u-1", dto), Times.Once);
+        var imageMock = new Mock<IImageUploadService>();
+        imageMock.Setup(x => x.UploadImageAsync(It.IsAny<IFormFile>())).ThrowsAsync(new ArgumentException("Invalid image format."));
+        var controller = CreateController(harness, imageMock);
+        ControllerTestHelper.SetUser(controller, user.Id);
+
+        var (statusCode, _) = ActionResultHelper.Unwrap(await controller.UpdateMe(new UpdateProfileDto
+        {
+            FullName = "User",
+            NationalIdFrontImage = TestFiles.CreateFile("bad.exe")
+        }));
+
+        Assert.Equal(400, statusCode);
+    }
+
+    [Fact]
+    public async Task Logout_ValidatesAndRevokesToken()
+    {
+        using var harness = new IdentityTestHarness();
+        var token = new RefreshToken { Token = "rt-1", UserId = "u1", ExpiresAt = DateTime.UtcNow.AddDays(5), IsActive = true };
+        harness.Db.RefreshTokens.Add(token);
+        await harness.Db.SaveChangesAsync();
+        var controller = CreateController(harness);
+
+        ControllerTestHelper.SetUser(controller, "");
+        Assert.Equal(401, ActionResultHelper.Unwrap(await controller.Logout(new LogoutDto { RefreshToken = "rt-1" })).StatusCode);
+
+        ControllerTestHelper.SetUser(controller, "u1");
+        Assert.Equal(400, ActionResultHelper.Unwrap(await controller.Logout(new LogoutDto { RefreshToken = null! })).StatusCode);
+
+        var ok = ActionResultHelper.Unwrap(await controller.Logout(new LogoutDto { RefreshToken = "rt-1" }));
+        Assert.Equal(200, ok.StatusCode);
+        var updated = await harness.Db.RefreshTokens.FindAsync(token.Id);
+        Assert.True(updated!.IsRevoked);
+        Assert.False(updated.IsActive);
     }
 }

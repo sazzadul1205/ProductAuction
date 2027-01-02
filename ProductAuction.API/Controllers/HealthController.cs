@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
-using ProductAuction.API.Common;
-using ProductAuction.API.Services.Interfaces;
+using ProductAuction.API.Data;
 
 namespace ProductAuction.API.Controllers
 {
@@ -8,18 +7,42 @@ namespace ProductAuction.API.Controllers
     [ApiController]
     public class HealthController : ControllerBase
     {
-        private readonly IHealthService _healthService;
+        private readonly AppDbContext _context;
+        private readonly ILogger<HealthController> _logger;
 
-        public HealthController(IHealthService healthService)
+        public HealthController(AppDbContext context, ILogger<HealthController> logger)
         {
-            _healthService = healthService;
+            _context = context;
+            _logger = logger;
         }
 
         [HttpGet]
         public async Task<IActionResult> GetHealth()
         {
-            var result = await _healthService.GetHealthAsync();
-            return StatusCode(result.StatusCode, result.Body);
+            bool dbOk;
+            try
+            {
+                dbOk = await _context.Database.CanConnectAsync();
+            }
+            catch (Exception ex)
+            {
+                dbOk = false;
+                _logger.LogWarning(ex, "Health check database probe failed.");
+            }
+
+            var healthy = dbOk;
+
+            return Ok(new
+            {
+                status = 200,
+                message = healthy ? "OK" : "Degraded",
+                data = new
+                {
+                    healthy,
+                    database = dbOk ? "up" : "down",
+                    serverTime = DateTime.UtcNow
+                }
+            });
         }
     }
 }
